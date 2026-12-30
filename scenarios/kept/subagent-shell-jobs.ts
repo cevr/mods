@@ -2,8 +2,9 @@
 // unless detached), on a real scratch server, each read three ways: the parent's report, the host's job rows for the
 // child (`/api/experimental/job`), and the kernel's reading of the child (mods/kernel/child-lifecycle.ts `present`,
 // through its handle's `observation`).
-// - detached: a child's `detached: true` shell holds no report back: it reads settled (succeeded) at once, its row
-//   still reads running, and the report lists it as still running.
+// - detached: a child's `detached: true` shell may never end, so what the child says while it runs reaches the parent at
+//   once, once, as progress naming the shell, not as its report: its row still reads running. The kernel holds nothing
+//   on such a shell: it reads the child settled (succeeded). The one report follows when the shell ends.
 // - plain: a short plain background shell holds the report: continuing (shell) until the shell ends, then one report,
 //   and the row is closed.
 // - failed: the turn fails (a provider error) with a plain shell running: settled (failed), the row is closed, no shell
@@ -45,6 +46,9 @@ const phaseOf = (server: Server, parent: string, child: string) =>
 /** The states of the subagent reports on `child` in `text`, in order. */
 const states = (text: string, child: string) =>
   [...plain(text).matchAll(/<background-result kind="subagent" sessionID="([^"]+)" state="([a-z]+)"/g)].flatMap((found) => Option.toArray(Option.filter(Option.fromUndefinedOr(found[2]), () => found[1] === child)))
+/** The notices in `text` that `child` ended its turn waiting on its own work, each with what it says up to its end. */
+const waitsOf = (text: string, child: string) =>
+  plain(text).split(`Subagent ${child} (`).slice(1).filter((told) => told.split("\n")[0]?.includes("still waiting on its own background work") === true)
 const shellNotices = (text: string) => [...plain(text).matchAll(/<background-result kind="shell"/g)].length
 
 /** A worker child of `parent` given `lines`, started from a kernel cell: its session. */
@@ -78,18 +82,23 @@ export const shellJobsDetached: Scenario = {
     const command = "sleep 611"
     const parent = yield* session(server)
     const id = yield* child(server, parent, "Detached child", [startShell(command, "Detached sleeper", ", detached: true"), "verify: say DETACHED_SAID"])
-    const report = yield* until(context(server, parent), (text) => reportsOf(text, id) > 0, 60_000)
+    const told = yield* until(context(server, parent), (text) => waitsOf(text, id).length > 0, 60_000)
     const phase = yield* phaseOf(server, parent, id)
     const rows = yield* shellRows(server, id)
     const live = yield* running(command)
+    const during = yield* context(server, parent)
+    const waits = waitsOf(during, id)
     // The detached shell is ended here, by its row: nothing else ends it before the scratch server stops.
     for (const row of runningRows(rows)) yield* server.post(`/api/experimental/job/${row.id}/cancel`, {})
+    const report = yield* until(context(server, parent), (text) => reportsOf(text, id) > 0, 60_000)
+    const after = yield* onceSettled(server, context(server, parent), (text) => reportsOf(text, id) === 1)
     return outcomeOf([
-      [id.startsWith("ses_") && report.held, "the child reports while its detached shell runs"],
+      [id.startsWith("ses_") && told.held && waits.length === 1 && waits.every((text) => text.includes(`: ${command}`) && text.includes("DETACHED_SAID")), `the parent hears once what the child said while its detached shell runs, and which shell (${waits.length})`],
+      [reportsOf(during, id) === 0, `that is progress: no report while the shell runs (${reportsOf(during, id)})`],
       [phase === "Settled:succeeded", `the kernel reads it settled, succeeded (${phase})`],
       [runningRows(rows).length === 1 && live, `its shell row still reads running (${statuses(rows)}), the shell runs`],
-      [plain(report.value).includes("Background work still running"), "the report lists the shell as still running"],
-    ], [`note: the parent's session ends: ${plain(report.value).slice(-1500)}`])
+      [report.held && reportsOf(after.value, id) === 1 && waitsOf(after.value, id).length === 1, `one report once the shell ends (${reportsOf(after.value, id)})`],
+    ], [`note: the parent's session ends: ${plain(after.value).slice(-1500)}`])
   }),
 }
 
