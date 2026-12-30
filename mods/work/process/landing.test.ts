@@ -12,7 +12,6 @@ import { Deferred, Effect, Fiber, Option, Schedule } from "effect"
 import { gitClone, gitInit } from "../../../tests/git-repo.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
 import { exitWords } from "../land.ts"
-import { RESUMED } from "../owed.ts"
 import { Landing } from "../service.ts"
 import { exclusively, exclusivelySync, gateTurn, hold, type LockMode } from "./flock.ts"
 import * as ProcessLanding from "./landing.ts"
@@ -245,19 +244,35 @@ describe("process Landing", () => {
     expect(ran.output).toBe(" 3 pass\noops\n")
   })
 
-  test("a resumed accept runs a compound rift.accept as it is, told through its environment, and its receipt names it resumed (accept-owed T3)", () => {
+  test("an accept command that opens with a compound runs as it is, and its receipt names its command alone", () => {
     const made = bench()
-    const compounds = ['(test "$RIFT_ACCEPT_RESUMED" = 1)', 'if [ "$RIFT_ACCEPT_RESUMED" = 1 ]; then exit 0; else exit 4; fi', '{ test "$RIFT_ACCEPT_RESUMED" = 1; }']
     return made.run((landing) =>
       Effect.gen(function* () {
-        for (const command of compounds) {
-          const done = yield* landing.receipted(made.integration, "accept", command, { RIFT_LAND_BASE: "b0", [RESUMED]: "1" })
-          expect([command, done.ran.code]).toEqual([command, 0])
-          expect(done.receipt.checks.map((check) => check.command)).toEqual([`${command}\n# ${RESUMED}=1: a resumed run`])
+        for (const command of ['(test "$RIFT_LAND_BASE" = b0)', 'if [ "$RIFT_LAND_BASE" = b0 ]; then exit 0; else exit 4; fi', '{ test "$RIFT_LAND_BASE" = b0; }']) {
+          const done = yield* landing.receipted(made.integration, "accept", command, { RIFT_LAND_BASE: "b0" })
+          expect([done.ran.code, done.receipt.checks.map((check) => check.command)]).toEqual([0, [command]])
         }
-        // A first run's receipt names its command alone.
-        const first = yield* landing.receipted(made.integration, "accept", "(exit 0)", { RIFT_LAND_BASE: "b0" })
-        expect(first.receipt.checks.map((check) => check.command)).toEqual(["(exit 0)"])
+      }),
+    )
+  })
+
+  test("a run's lines come from the check's result file at this head; a gate that writes none is one line, and each distinct law then runs once", () => {
+    const made = bench()
+    const head = sh(made.integration, "git", "rev-parse", "HEAD")
+    const laws = [{ command: "exit 5", units: ["a", "b"] }]
+    const result = (at: string) => `printf '{"head":"%s","lines":[{"name":"types","exit":0,"seconds":1,"units":[],"paths":[],"log":""},{"name":"exit 5","exit":0,"seconds":1,"units":["a","b"],"paths":[],"log":""}]}' ${at} > "$RIFT_LAND_RESULT"`
+    return made.run((landing) =>
+      Effect.gen(function* () {
+        const lines = (kind: "merge" | "gate", command: string) =>
+          Effect.map(landing.lines(made.integration, { kind, command, base: "b0", laws }), (ran) => ran.lines.map((line) => [line.name, line.exit, line.units]))
+        // The check reads each unit's law from the file it is given.
+        const read = 'grep -c \'"unit":"b","command":"exit 5"\' "$RIFT_LAND_LINES" >/dev/null && '
+        expect(yield* lines("merge", read + result(head))).toEqual([["types", 0, []], ["exit 5", 0, ["a", "b"]]])
+        // None written, or one of another head: the merge check did not finish, though the last run's answer lies beside it.
+        expect(yield* lines("merge", "true")).toEqual([["merge-check", 1, []]])
+        expect(yield* lines("merge", result("0".repeat(40)))).toEqual([["merge-check", 1, []]])
+        expect(yield* lines("gate", "exit 0")).toEqual([["gate", 0, []], ["exit 5", 5, ["a", "b"]]])
+        expect(yield* lines("gate", result(head))).toEqual([["types", 0, []], ["exit 5", 0, ["a", "b"]]])
       }),
     )
   })

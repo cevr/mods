@@ -12,9 +12,7 @@
 // minute check: every Git step in the post-land Rift runs under the host's post-land claim, and each run
 // wakes the root once.
 //
-// A pushed land's accept check is owed beside the post-land step, from before it starts until its result is
-// written: a restart mid-check leaves both owed, and the next server's minute check runs the accept once
-// more, first, in the accept Rift, under the claim, waking the landing session only when it is red.
+// A land's accept check runs before its push, so a restart mid-check leaves main where it was and nothing owed.
 import { describe, expect, test } from "bun:test"
 import { Clock, Context, Data, Deferred, Duration, Effect, Exit, Layer, Option, Scope } from "effect"
 import { TestClock } from "effect/testing"
@@ -25,8 +23,8 @@ import * as MemoryRifts from "./rifts.ts"
 import * as MemorySessionDirectories from "./session-directories.ts"
 import * as MemoryWorkbox from "./workbox.ts"
 import * as Model from "../model.ts"
-import { Landing, PostLandClaim, PostLandDebts, type RiftFailed } from "../service.ts"
-import { CHECK_EVERY, MAX_WAIT, RESUMED, SETTLE, receiptCommand } from "../owed.ts"
+import { Landing, PostLandClaim, PostLandDebts } from "../service.ts"
+import { CHECK_EVERY, MAX_WAIT, SETTLE } from "../owed.ts"
 import { Standing } from "../receipt.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
 
@@ -477,10 +475,9 @@ describe("an owed post-land step", () => {
     ))
 })
 
-describe("an owed accept check", () => {
+describe("a land's accept check, a line of the run before its push", () => {
   const X = "/code/.work/app/feat-x"
   const INTEGRATE = "/code/.work/app/integrate"
-  const ACCEPT = "/code/.work/app/land-accept"
   const BY_RECEIPTS = { mergeCheck: "bun run merge-check" }
 
   interface Bench {
@@ -551,39 +548,6 @@ describe("an owed accept check", () => {
       ).pipe(Layer.provide(MemoryDebts.layer(made.debts))),
     )
 
-  /** The bench's claim, where a waiting holder asks again every `every`, as a flock(2) holder polls: a free claim goes to whoever asks first. */
-  const pollingClaim = (made: Bench, every: Duration.Duration): Kept =>
-    Layer.mergeAll(
-      MemoryDebts.layer(made.debts),
-      Layer.effect(
-        PostLandClaim,
-        Effect.map(
-          Effect.gen(function* () {
-            return yield* PostLandClaim
-          }),
-          (kept) => {
-            const hold = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E | RiftFailed, R> =>
-              Effect.flatMap(kept.holdIfFree(effect), (got) => Option.match(got, { onSome: Effect.succeed, onNone: () => Effect.andThen(Effect.sleep(every), hold(effect)) }))
-            return PostLandClaim.of({ ...kept, hold })
-          },
-        ),
-      ).pipe(Layer.provide(MemoryDebts.layer(made.debts))),
-    )
-
-  /** A land of feat/x whose accept check never ends, then the server's restart (its scope closed): answers the land's answer. */
-  const interrupted = (made: Bench) =>
-    Effect.gen(function* () {
-      const never = yield* Deferred.make<void>()
-      made.landing.checkHold.accept = Deferred.await(never)
-      const server = yield* start(made)
-      const answer = yield* Effect.orDie(server.tool.run("ses_1", { action: "land", rifts: ["feat-x"] }))
-      yield* settle
-      expect(made.landing.steps.filter((step) => step.startsWith("accept "))).toHaveLength(1)
-      yield* Scope.close(server.scope, Exit.void)
-      made.landing.checkHold.accept = Effect.void
-      return answer.text
-    })
-
   /** The minute check's turn: the clock moves one check on and the fibers run. */
   const minute = Effect.andThen(TestClock.adjust(CHECK_EVERY), settle)
 
@@ -592,184 +556,73 @@ describe("an owed accept check", () => {
   /** `body` on a TestClock. */
   const onClock = (body: Effect.Effect<void>) => Effect.runPromise(body.pipe(Effect.provide(TestClock.layer())))
 
-  test("a land whose accept is interrupted by a restart leaves it owed, and says a restart runs it again", () =>
+  const pushes = (made: Bench) => made.landing.steps.filter((step) => step.startsWith("push "))
+
+  for (const [gate, options] of [["its receipts", BY_RECEIPTS], ["its full gate", {}]] as const)
+    test(`a land by ${gate} runs its accept in the integration workspace and pushes once it is green; nothing is owed after`, () =>
+      onClock(
+        Effect.gen(function* () {
+          const made = bench(options)
+          const server = yield* start(made)
+          const answer = yield* Effect.orDie(server.tool.run("ses_1", { action: "land", rifts: ["feat-x"] }))
+          expect(answer.text).toStartWith("Landed 1 workspace(s) as one push")
+          expect(accepts(made)).toEqual([`accept ${INTEGRATE} base0`])
+          expect(made.landing.steps.indexOf(accepts(made)[0] ?? "")).toBeLessThan(made.landing.steps.indexOf(pushes(made)[0] ?? ""))
+          yield* minute
+          expect([accepts(made).length, made.debts.debts.accepts, made.woken]).toEqual([1, [], []])
+          yield* Scope.close(server.scope, Exit.void)
+        }),
+      ))
+
+  test("a land whose accept is red pushes nothing, and its answer says so", () =>
     onClock(
       Effect.gen(function* () {
         const made = bench()
-        const answer = yield* interrupted(made)
-        expect(answer).toContain("a server restart runs it again")
-        expect(made.debts.debts.accepts.map((owed) => [owed.source, owed.base, owed.sessionID, owed.units.map((unit) => unit.branch)])).toEqual([[SOURCE, "base0", "ses_1", ["feat/x"]]])
-        expect(made.woken).toEqual([])
+        made.landing.checks.set(`${INTEGRATE} accept`, { code: 1, output: "1 fail\n" })
+        const server = yield* start(made)
+        const refused = yield* Effect.flip(server.tool.run("ses_1", { action: "land", rifts: ["feat-x"] })).pipe(Effect.orDie)
+        expect([Model.explain(refused), pushes(made)]).toEqual([expect.stringContaining("accept"), []])
+        yield* Scope.close(server.scope, Exit.void)
       }),
     ))
 
-  test("the next server's minute check runs it once in the accept Rift, its receipt marked resumed; red wakes the landing session and clears the debt", () =>
+  test("a restart in a land's accept leaves main where it was and owes nothing: the next server runs none of it", () =>
     onClock(
       Effect.gen(function* () {
         const made = bench()
-        yield* interrupted(made)
-        made.landing.checks.set(`${ACCEPT} accept`, { code: 1, output: "1 fail\n(fail) feat x\n" })
+        const never = yield* Deferred.make<void>()
+        made.landing.checkHold.accept = Deferred.await(never)
+        const server = yield* start(made)
+        yield* Effect.forkIn(Effect.exit(server.tool.run("ses_1", { action: "land", rifts: ["feat-x"] })), server.scope)
+        yield* settle
+        expect(accepts(made)).toHaveLength(1)
+        yield* Scope.close(server.scope, Exit.void)
         const next = yield* start(made)
         yield* minute
-        yield* minute
-        expect(accepts(made)).toEqual([`accept ${ACCEPT} base0`, `accept ${ACCEPT} base0`])
-        expect(made.landing.steps.slice(-3)).toEqual([`start ${ACCEPT} main`, "install", `accept ${ACCEPT} base0`])
-        // It runs rift.accept as it is, told it is resumed through its environment; its receipt names it resumed.
-        expect(made.landing.acceptRuns.at(-1)).toEqual({ command: "bun run accept", resumed: true })
-        expect(made.landing.receiptCommands.at(-1)).toBe(receiptCommand("bun run accept", { [RESUMED]: "1" }))
-        expect(made.landing.receiptCommands.at(-1)).toContain(`# ${RESUMED}=1`)
-        expect(made.woken.map((woken) => [woken.sessionID, woken.notice.description])).toEqual([["ses_1", "lane land · accept FAILED"]])
-        expect(made.debts.debts.accepts).toEqual([])
+        expect([accepts(made).length, pushes(made), made.debts.debts.accepts, made.debts.debts.owed]).toEqual([1, [], [], []])
         yield* Scope.close(next.scope, Exit.void)
       }),
     ))
 
-  test("a resumed green accept clears the debt and wakes no one", () =>
+  test("a defect in one turn of the minute check ends no loop: a later turn runs the owed step (20p O1)", () =>
     onClock(
       Effect.gen(function* () {
-        const made = bench()
-        yield* interrupted(made)
-        const next = yield* start(made)
-        yield* minute
-        yield* minute
-        expect(accepts(made)).toHaveLength(2)
-        expect(made.woken).toEqual([])
-        expect(made.debts.debts.accepts).toEqual([])
-        yield* Scope.close(next.scope, Exit.void)
-      }),
-    ))
-
-  test("a land by its full gate runs its accept in the accept Rift too, the integration Rift free at the answer, and resumes it there", () =>
-    onClock(
-      Effect.gen(function* () {
-        const made = bench({})
-        const answer = yield* interrupted(made)
-        expect(answer).toContain("The accept check runs in the background in its own workspace (land-accept)")
-        expect(accepts(made)).toEqual([`accept ${ACCEPT} base0`])
-        expect(made.landing.steps.some((step) => step.startsWith(`accept ${INTEGRATE}`))).toBe(false)
-        const next = yield* start(made)
-        yield* minute
-        expect(accepts(made)).toEqual([`accept ${ACCEPT} base0`, `accept ${ACCEPT} base0`])
-        expect(made.debts.debts.accepts).toEqual([])
-        yield* Scope.close(next.scope, Exit.void)
-      }),
-    ))
-
-  test("a completed accept leaves no debt and no notice, and no minute check runs it again", () =>
-    onClock(
-      Effect.gen(function* () {
-        const made = bench()
+        const made = bench({ ...BY_RECEIPTS, postLand: "bun run post-land" })
+        // Under load the land's step runs loaded and stays owed.
+        made.landing.load = { load: CORES * 2, cores: CORES }
         const server = yield* start(made)
         yield* Effect.orDie(server.tool.run("ses_1", { action: "land", rifts: ["feat-x"] }))
         yield* settle
-        expect(made.debts.debts.accepts).toEqual([])
-        yield* minute
-        yield* minute
-        expect(accepts(made)).toEqual([`accept ${ACCEPT} base0`])
-        expect(made.woken).toEqual([])
         yield* Scope.close(server.scope, Exit.void)
-      }),
-    ))
-
-  test("two servers starting at once run the owed accept once", () =>
-    onClock(
-      Effect.gen(function* () {
-        const made = bench()
-        yield* interrupted(made)
-        const hold = yield* Deferred.make<void>()
-        // The resumed run lasts past the next minute check, so the second server's check finds the claim held.
-        made.landing.checkHold.accept = Deferred.await(hold)
-        const first = yield* start(made)
-        const second = yield* start(made)
-        yield* minute
-        yield* minute
-        yield* Deferred.done(hold, Exit.void)
-        yield* settle
-        yield* minute
-        expect(accepts(made)).toHaveLength(2)
-        expect(made.debts.debts.accepts).toEqual([])
-        yield* Scope.close(first.scope, Exit.void)
-        yield* Scope.close(second.scope, Exit.void)
-      }),
-    ))
-
-  test("an accept interrupted by a restart leaves the post-land step owed too; the next server runs the accept first, then the step, which wakes the session (20o's M1)", () =>
-    onClock(
-      Effect.gen(function* () {
-        const made = bench({ ...BY_RECEIPTS, postLand: "bun scripts/post-land.ts" })
-        yield* interrupted(made)
-        // The post-land step never ran (it follows the accept), yet it is owed: both were owed at the push.
-        expect(made.debts.debts.owed.map((owed) => owed.source)).toEqual([SOURCE])
-        const next = yield* start(made)
-        for (const _ of Array.from({ length: 8 })) yield* minute
-        const order = made.landing.steps.filter((step) => step.startsWith("accept ") || step.startsWith("post-land "))
-        // The minute check runs a never-run step loaded at once, then in full once calm for the settle window.
-        expect(order).toEqual([`accept ${ACCEPT} base0`, `accept ${ACCEPT} base0`, `post-land ${POST_LAND} base0 abc1234`, `post-land ${POST_LAND} base0 abc1234`])
-        expect(Option.fromNullishOr(made.debts.debts.accepts[0])).toEqual(Option.none())
-        expect(made.debts.debts.owed).toEqual([])
-        expect(made.woken.map((woken) => [woken.sessionID, woken.notice.description])).toEqual([
-          ["ses_1", "lane land · post-land needs action (loaded)"],
-          ["ses_1", "lane land · post-land needs action"],
-        ])
-        yield* Scope.close(next.scope, Exit.void)
-      }),
-    ))
-
-  test("a defect in one turn of the minute check ends no loop: the next turn runs the owed accept (20p O1)", () =>
-    onClock(
-      Effect.gen(function* () {
-        const made = bench()
-        yield* interrupted(made)
-        made.landing.checks.set(`${ACCEPT} accept`, { code: 1, output: "1 fail\n" })
+        made.landing.load = { load: 1, cores: CORES }
         const dying = { left: 1 }
         const next = yield* start(made, dyingReads(made, dying))
         yield* minute
-        // The first turn's read died: nothing ran.
-        expect([dying.left, accepts(made)]).toEqual([0, [`accept ${ACCEPT} base0`]])
-        yield* minute
-        expect(accepts(made)).toEqual([`accept ${ACCEPT} base0`, `accept ${ACCEPT} base0`])
-        expect(made.woken.map((woken) => woken.notice.description)).toEqual(["lane land · accept FAILED"])
-        expect(made.debts.debts.accepts).toEqual([])
-        yield* Scope.close(next.scope, Exit.void)
-      }),
-    ))
-
-  test("a land waiting for the claim while the minute check takes it first and runs its accept finds it paid: one run, one wake (accept-owed T1)", () =>
-    onClock(
-      Effect.gen(function* () {
-        const made = bench()
-        made.landing.checks.set(`${ACCEPT} accept`, { code: 1, output: "1 fail\n" })
-        // Another holder (a post-land step) has the claim as the land pushes; the land asks again every 5 minutes.
-        yield* made.debts.claim.take(1)
-        const server = yield* start(made, pollingClaim(made, Duration.minutes(5)))
-        yield* Effect.orDie(server.tool.run("ses_1", { action: "land", rifts: ["feat-x"] }))
-        yield* settle
-        expect(made.debts.debts.accepts).toHaveLength(1)
-        yield* made.debts.claim.release(1)
-        // The minute check comes first, runs it and clears the debt; the land's next ask finds nothing owed.
-        yield* minute
-        expect(accepts(made)).toEqual([`accept ${ACCEPT} base0`])
-        for (const _ of Array.from({ length: 6 })) yield* minute
-        expect(accepts(made)).toEqual([`accept ${ACCEPT} base0`])
-        expect(made.woken.map((woken) => woken.notice.description)).toEqual(["lane land · accept FAILED"])
-        expect(made.debts.debts.accepts).toEqual([])
-        yield* Scope.close(server.scope, Exit.void)
-      }),
-    ))
-
-  test("a resumed accept whose rift.accept opens with a compound command runs it as it is, told it is resumed through its environment (accept-owed T3)", () =>
-    onClock(
-      Effect.gen(function* () {
-        const made = bench()
-        const compound = "(cd opencode && bun run accept)"
-        made.landing.config.set(SOURCE, MemoryLanding.config("main", "bun run gate", compound, BY_RECEIPTS))
-        yield* interrupted(made)
-        const next = yield* start(made)
-        yield* minute
-        expect(made.landing.acceptRuns).toEqual([
-          { command: compound, resumed: false },
-          { command: compound, resumed: true },
-        ])
+        const phases = () => made.landing.postLandEnvs.map((env) => env["RIFT_POST_LAND_LOAD"])
+        expect([dying.left, phases()]).toEqual([0, ["loaded"]])
+        for (let n = 0; n <= Duration.toMinutes(SETTLE) + 1; n += 1) yield* minute
+        expect(phases()).toEqual(["loaded", "settled"])
+        expect(made.debts.debts.owed).toEqual([])
         yield* Scope.close(next.scope, Exit.void)
       }),
     ))

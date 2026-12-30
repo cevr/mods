@@ -2,7 +2,7 @@
 // first. A line entry is a commit on the branch (a fast-forward land puts the unit's own commits there); a merge names
 // the tips it merged (`merged`), which the branch then holds.
 import { Array as Arr, Effect, Layer, Option } from "effect"
-import { type CandidateMergeConflict, type CandidateUnit, LaneStuck, MainLine } from "../service.ts"
+import { MainLine } from "../service.ts"
 import type { Merge } from "../tools.ts"
 
 /** One commit on the default branch's first-parent line. */
@@ -41,39 +41,9 @@ const mergedBetween = (branch: Branch, base: string, head: string): ReadonlyArra
   return Arr.filter([head], () => at > from)
 }
 
-/** Optional hook for candidate verify merges in memory tests. */
-export type CandidateMerger = (
-  verifyCheckout: string,
-  base: string,
-  units: ReadonlyArray<CandidateUnit>,
-) => Effect.Effect<string, CandidateMergeConflict>
-
-const defaultCandidateMerge: CandidateMerger = (_verifyCheckout, base, units) =>
-  Effect.sync(() => {
-    if (units.length === 0) return base
-    const raw = [base, ...units.map((u) => `${u.unit}:${u.head}`)].join("|")
-    const seeds = [0x811c9dc5, 0x050c5d1f, 0x2166136a, 0x6b43a9b5, 0x1b873593]
-    return seeds
-      .map((seed) =>
-        Arr.reduce(Array.from(raw), seed >>> 0, (hash, char) => Math.imul(hash ^ char.charCodeAt(0), 0x01000193) >>> 0)
-          .toString(16)
-          .padStart(8, "0"),
-      )
-      .join("")
-  })
-
-/** Optional hook for a land moving a lane to its batch's candidate in memory tests; by default no lane moves. */
-export type Advancer = (lane: string, from: string, head: string) => Effect.Effect<boolean>
-
-/** Optional hook for whether main took only a candidate's commits; by default it took something else. */
-export type Within = (checkout: string, main: string, from: string, candidate: string) => Effect.Effect<boolean>
-
 export const layer = (
   world: World,
   refs: Refs = () => Option.none(),
-  mergeCandidate: CandidateMerger = defaultCandidateMerge,
-  advance: Advancer = () => Effect.succeed(false),
-  within: Within = () => Effect.succeed(false),
 ) =>
   Layer.succeed(
     MainLine,
@@ -127,12 +97,5 @@ export const layer = (
             () => refs(checkout, rev),
           ),
         ),
-      mergeCandidate,
-      fetch: () => Effect.void,
-      advance: (lane, from, head) =>
-        Effect.flatMap(advance(lane, from, head), (moved) =>
-          Effect.asVoid(Effect.when(Effect.fail(new LaneStuck({ lane, step: "advance", said: `the memory line did not move ${lane} to ${head}` })), Effect.succeed(!moved))),
-        ),
-      within,
     }),
   )

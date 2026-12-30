@@ -120,7 +120,7 @@ const section = (heading: string, lines: ReadonlyArray<string>): ReadonlyArray<s
 
 const byActive = Order.mapInput(Order.Number, (seen: LaneSeen) => seen.activeAt)
 
-/** The lanes nobody is on that nothing waits on: a land's or a verify's own checkouts never. */
+/** The lanes nobody is on that nothing waits on: a land's own checkouts never. */
 const idleLanes = (lanes: ReadonlyArray<LaneSeen>, now: number, skip: ReadonlySet<string>): ReadonlyArray<LaneSeen> =>
   Arr.sort(
     lanes.filter((seen) => !isInternal(seen.lane) && !skip.has(seen.lane.path) && Option.isNone(seen.waited) && nobodyOn(seen, now)),
@@ -205,7 +205,7 @@ const unitLine = (seen: UnitSeen, lanes: ReadonlyArray<LaneSeen>, lands: Readonl
   if (now - since < IDLE_MS && landsAfter(lands, since) < LANDS_PAST) return Option.none()
   const unknown = OnMain.match(seen.onMain, { Landed: () => "", Equivalent: () => "", Absent: () => "", Unknown: () => " · head not in this repository" })
   const label = Verifier.match(seen.verifier, {
-    None: () => "awaiting verify",
+    None: () => "handed back",
     Pending: () => "verifying",
     Answered: () => "accepted, not landed",
   })
@@ -214,7 +214,7 @@ const unitLine = (seen: UnitSeen, lanes: ReadonlyArray<LaneSeen>, lands: Readonl
 
 const byRequest = Order.mapInput(Order.Number, (seen: UnitSeen) => seen.requestAt)
 
-/** The unit-first list: each unit in `verify` past the threshold whose head never reached the default branch, distinguishing unverified from accepted-not-landed. */
+/** The unit-first list: each unit in `verify` past the threshold whose head never reached the default branch, telling one no run took yet from one accepted and not landed. */
 export const unlandedUnits = (units: ReadonlyArray<UnitSeen>, lanes: ReadonlyArray<LaneSeen>, lands: ReadonlyArray<number>, now: number): ReadonlyArray<string> =>
   section(
     "orchestrate: not landed",

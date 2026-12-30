@@ -52,8 +52,8 @@ export const projectOrigin = (server: OriginServer): Effect.Effect<string, Scena
       yield* git(server.project, ["fetch", "-q", "origin"])
       yield* git(server.project, ["remote", "set-head", "origin", "main"])
       yield* git(server.project, ["branch", "-q", "-u", "origin/main", "main"])
-      // A land's checks are the scratch's `true`; the project is a work base, as the owner makes one.
-      for (const [key, value] of [["rift.mergeCheck", "true"], ["rift.gate", "true"], ["rift.focus", "true"]] as const) yield* git(server.project, ["config", key, value])
+      // A land's check is the scratch's `true`, a gate that answers by its exit; the project is a work base, as the owner makes one.
+      yield* git(server.project, ["config", "rift.gate", "true"])
       const bin = `${server.home}/../bin`
       yield* exec("work init", `${bin}/work`, ["init"], { cwd: server.project, env: { ...env, PATH: `${bin}:/usr/bin:/bin` } })
     }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner))
@@ -64,6 +64,10 @@ export const projectOrigin = (server: OriginServer): Effect.Effect<string, Scena
     yield* server.restart(yield* server.knobs, register)
     return origin
   })
+
+/** The server started again with a merge queue that closes a batch 1 s after its first unit, so a land waits no window. */
+export const queueAtOnce = (server: OriginServer): Effect.Effect<void, ScenarioFailed> =>
+  Effect.flatMap(server.knobs, (knobs) => server.restart({ ...knobs, queue: { count: 8, windowMs: 1_000 } }))
 
 /** Another checkout, `directory` (made a git checkout when it is none), in ledger project `key` on the server's scratch store. */
 export const otherProject = (server: Server, directory: string, key: string): Effect.Effect<void> => inLedgerProject(server.ledgerDir, directory, key)

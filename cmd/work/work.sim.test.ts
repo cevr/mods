@@ -3,8 +3,7 @@
 // The work plugin on the simulated host (sim/world.ts), at 20 seeds: `cmd/work/server.ts`'s `make` on the
 // world's context over its memory doubles (sim/plugins.ts `work`), driven by the verify model
 // (sim/verify-model.ts `worldScript`). The agent makes, lists and lands a workspace with `work`; each
-// answer is the model's, and the land's accept check wakes the
-// session through the world's `session.synthetic`.
+// answer is the model's, and the land's accept check runs before its push and wakes no one.
 import { describe } from "bun:test"
 import { Effect } from "effect"
 import * as MemoryDebts from "@dotfiles/opencode-work/memory/debts"
@@ -25,7 +24,7 @@ const LIST = 'verify: call work {"action":"list"}'
 const LAND = 'verify: call work {"action":"land","workspaces":["feat-x"]}'
 
 describe("the work plugin on the world", () => {
-  seeded("the agent makes, lists and lands a workspace with work, and the accept check wakes it", ({ seed, expect }) =>
+  seeded("the agent makes, lists and lands a workspace with work, its accept check before the push", ({ seed, expect }) =>
     Effect.gen(function* () {
       const world = World.make({ seed, script: worldScript })
       const doubles = {
@@ -45,9 +44,11 @@ describe("the work plugin on the world", () => {
       expect(Read.answers(world, root, "work")[1]).toBe("Workspaces of /code/app:\n- /code/.work/app/feat-x · branch feat/x · clean")
 
       yield* world.prompt(root, LAND)
-      yield* world.until(() => Read.texts(world, root).length >= 3 && Read.idle(world, root) && doubles.landing.steps.some((step) => step.startsWith("accept ")), 60_000)
+      yield* world.until(() => Read.texts(world, root).length === 3 && Read.idle(world, root), 60_000)
       expect(Read.answers(world, root, "work")[2]).toStartWith("Landed 1 workspace(s) as one push")
-      expect([...doubles.rifts.rifts.keys()]).toEqual(["/code/.work/app/integrate", "/code/.work/app/land-accept"])
+      const kinds = doubles.landing.steps.map((step) => step.split(" ")[0])
+      expect(kinds.filter((kind) => kind === "accept" || kind === "push")).toEqual(["accept", "push"])
+      expect([...doubles.rifts.rifts.keys()]).toEqual(["/code/.work/app/integrate"])
     }),
   )
 })

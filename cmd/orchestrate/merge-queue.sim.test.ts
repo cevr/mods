@@ -22,19 +22,6 @@ const Merges = Data.taggedEnum<Merged>()
 const REFUSED = "a land refuses units handed back"
 
 const OWED = new Map<string, Owed>([
-  ["OneCallOneBatch", { unit: "merge-queue-run", fails: REFUSED }],
-  ["CountClosesABatch", { unit: "merge-queue-run", fails: REFUSED }],
-  ["RootsShareTheBatch", { unit: "merge-queue-run", fails: REFUSED }],
-  ["TheRunIsTheVerification", { unit: "merge-queue-run", fails: REFUSED }],
-  ["ThePassIsRecorded", { unit: "merge-queue-run", fails: REFUSED }],
-  ["ARedUnitFallsOut", { unit: "merge-queue-run", fails: REFUSED }],
-  ["AConflictFallsOut", { unit: "merge-queue-run", fails: REFUSED }],
-  ["ABlamelessRedReturnsTheBatch", { unit: "merge-queue-run", fails: REFUSED }],
-  ["AHandBackWaitsForTheNextBatch", { unit: "merge-queue-run", fails: REFUSED }],
-  ["ARestartKeepsTheBatch", { unit: "merge-queue-run", fails: REFUSED }],
-  ["NoLawNoBatch", { unit: "merge-queue-run", fails: "the refusal does not ask for the unit's law" }],
-  ["OneActionLands", { unit: "merge-queue-run", fails: "the input still takes verify" }],
-  ["VerifyNamesTheLand", { unit: "merge-queue-run", fails: "a verify still builds a batch of its own" }],
 ])
 const law = lawsOf(OWED)
 

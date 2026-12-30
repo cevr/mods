@@ -15,11 +15,8 @@ export const requestName = (round: number): string => `request-${round}`
 /** A unit's findings of round `round`: the verifier's document on that unit. */
 export const findingsName = (round: number): string => `findings-${round}`
 
-/** A verify batch's findings: a run document named for the batch (its verification row's id). */
+/** What became of a batch: a run document named for it (its verification row's id). */
 export const batchFindingsName = (batch: string): string => `findings-${batch}`
-
-/** A verifier's last answer on a batch that gave it no verdict: a run document, read by a refused land to say what it lacks. */
-export const unrecordedName = (batch: string): string => `unrecorded-${batch}`
 
 /** The skill version a run last saw: a run document whose body is the version. */
 export const SKILL_SEEN = "skill-seen"

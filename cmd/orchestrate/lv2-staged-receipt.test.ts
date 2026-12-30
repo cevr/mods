@@ -1,7 +1,7 @@
 // LV-2 T4b & T4c (cmd/orchestrate): staged bare-terminal receipts under
 // `<git-common-dir>/opencode-receipts/<head>-<tree>.json` are verified against
 // git `(head, tree)`, embedded once as a `gate.receipt` LogRecord on the next
-// `verify` or `land` and removed; two lands never embed twice; a receipt whose
+// `land` and removed; two lands never embed twice; a receipt whose
 // `head` or `tree` does not match is refused and kept on disk.
 import * as BunServices from "@effect/platform-bun/BunServices"
 import { describe } from "bun:test"
@@ -13,7 +13,7 @@ import type * as MemoryMainLine from "@dotfiles/opencode-orchestrate/memory/main
 import * as RunDocsTest from "@dotfiles/opencode-orchestrate/memory/run-docs"
 import * as WorkGitTest from "@dotfiles/opencode-orchestrate/memory/work-git"
 import { REPOSITORY_RUN } from "@dotfiles/opencode-orchestrate/record"
-import { batchFindingsName, requestName } from "@dotfiles/opencode-orchestrate/run-docs"
+import { requestName } from "@dotfiles/opencode-orchestrate/run-docs"
 import * as MemoryDebts from "@dotfiles/opencode-work/memory/debts"
 import * as MemoryLanding from "@dotfiles/opencode-work/memory/landing"
 import * as MemoryNotices from "@dotfiles/opencode-work/memory/notices"
@@ -26,7 +26,7 @@ import { GateReceiptRecord } from "../../mods/log-view/record.ts"
 import * as Plugins from "../../sim/plugins.ts"
 import * as World from "../../sim/world.ts"
 import { make as makeWork } from "../work/server.ts"
-import { batchOpenedIn, ORCHESTRATE, PIN, shaFor } from "./orch-tools-world.ts"
+import { lawFor, ORCHESTRATE, PIN, shaFor } from "./orch-tools-world.ts"
 
 const GIT_ENV = {
   GIT_AUTHOR_NAME: "LV2 Staged Test",
@@ -182,17 +182,6 @@ const bootRealGitSource = Effect.fn("Lv2OrchStaged.bootRealGitSource")(function*
     docs,
     workGit,
     mainLine: (checkout) => Option.liftPredicate({ branch: "main", line: [...mergedLine] }, () => checkout === sourceDir),
-    mergeCandidate: (verifyCheckout, base, batchUnits) =>
-      Effect.sync(() => {
-        const candidateHead = shaFor(`cand-${base}-${batchUnits.map((b) => b.unit).join(",")}`)
-        MemoryRifts.change(rifts, verifyCheckout, (ws) => ({ ...ws, head: candidateHead }))
-        return candidateHead
-      }),
-    advance: (lane, _from, head) =>
-      Effect.sync(() => {
-        MemoryRifts.change(rifts, lane, (ws) => ({ ...ws, head }))
-        return true
-      }),
   })
 
   const runLedger = Plugins.runLedger(
@@ -208,38 +197,15 @@ const bootRealGitSource = Effect.fn("Lv2OrchStaged.bootRealGitSource")(function*
 
   const atMs = Date.parse(PIN)
   for (const u of specs) {
-    RunDocsTest.seed(docs, { run: REPOSITORY_RUN, unit: Option.some(u.unit), name: requestName(1) }, `Head: ${u.head}\n`, atMs)
+    RunDocsTest.seed(docs, { run: REPOSITORY_RUN, unit: Option.some(u.unit), name: requestName(1) }, `Head: ${u.head}\nLaw: ${lawFor(u.unit)}\n`, atMs)
   }
 
-  const acceptBatch = (batchId: string, batchUnits: ReadonlyArray<string>, offsetMs: number) => {
-    const rows = batchUnits.map((u) => `| ${u} | r1 | accepted |`).join("\n")
-    const body = `verifier ${batchId} r1: accepted ${batchFindingsName(batchId)}\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n${rows}\n`
-    RunDocsTest.seed(docs, { run: REPOSITORY_RUN, unit: Option.none(), name: batchFindingsName(batchId) }, body, atMs + offsetMs)
-    const entry = Option.fromUndefinedOr(docs.batches.get(batchId))
-    if (Option.isSome(entry)) {
-      docs.batches.set(batchId, {
-        ...entry.value,
-        verdict: Option.some("accepted"),
-        findings: Option.some(body),
-        at: atMs + offsetMs,
-      })
-    }
-  }
-
-  const markLandedInRunLedger = (unitId: string) => {
-    const idx = runLedger.units.findIndex((u) => u.id === unitId)
-    const found = Option.fromUndefinedOr(runLedger.units[idx])
-    if (idx >= 0 && Option.isSome(found)) {
-      runLedger.units[idx] = { ...found.value, status: "landed" }
-    }
-  }
-
-  return { world, collector, acceptBatch, markLandedInRunLedger }
+  return { world, collector }
 })
 
-describe("LV-2 T4 staged receipt ingest on verify and land", () => {
+describe("LV-2 T4 staged receipt ingest on land", () => {
   it.scopedLive(
-    "T4b: next verify or land embeds a matching staged receipt as one gate.receipt record, removes the file, and two lands do not embed it twice",
+    "T4b: the next land embeds a matching staged receipt as one gate.receipt record, removes the file, and two lands do not embed it twice",
     () =>
       Effect.gen(function* () {
         const files = yield* FileSystem.FileSystem
@@ -263,23 +229,10 @@ describe("LV-2 T4 staged receipt ingest on verify and land", () => {
         ])
         const root = yield* env.world.session(sourceDir, { title: "T4b root" })
 
-        const v1 = yield* env.world.tool(root, ORCHESTRATE, { action: "verify", units: ["u1"] })
-        expect(v1.error).toBe(false)
-        const batch1 = batchOpenedIn(v1.output)
-        expect(Option.isSome(batch1)).toBe(true)
-        if (Option.isSome(batch1)) env.acceptBatch(batch1.value.id, ["u1"], 1_000)
-
         const land1 = yield* env.world.tool(root, ORCHESTRATE, { action: "land", units: ["u1"] })
         expect(land1.error).toBe(false)
-        env.markLandedInRunLedger("u1")
 
         // Second land (for u2, which has no staged receipt) must NOT re-embed u1's receipt.
-        const v2 = yield* env.world.tool(root, ORCHESTRATE, { action: "verify", units: ["u2"] })
-        expect(v2.error).toBe(false)
-        const batch2 = batchOpenedIn(v2.output)
-        expect(Option.isSome(batch2)).toBe(true)
-        if (Option.isSome(batch2)) env.acceptBatch(batch2.value.id, ["u2"], 2_000)
-
         const land2 = yield* env.world.tool(root, ORCHESTRATE, { action: "land", units: ["u2"] })
         expect(land2.error).toBe(false)
 
@@ -328,12 +281,6 @@ describe("LV-2 T4 staged receipt ingest on verify and land", () => {
           { unit: "u-valid", laneDir: laneValid, head: snapGood.head },
         ])
         const root = yield* env.world.session(sourceDir, { title: "T4c root" })
-
-        const v = yield* env.world.tool(root, ORCHESTRATE, { action: "verify", units: ["u-mismatch", "u-valid"] })
-        expect(v.error).toBe(false)
-        const batch = batchOpenedIn(v.output)
-        expect(Option.isSome(batch)).toBe(true)
-        if (Option.isSome(batch)) env.acceptBatch(batch.value.id, ["u-mismatch", "u-valid"], 1_000)
 
         const landed = yield* env.world.tool(root, ORCHESTRATE, { action: "land", units: ["u-mismatch", "u-valid"] })
         expect(landed.error).toBe(false)

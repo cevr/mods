@@ -10,7 +10,7 @@ import * as BunHttpServer from "@effect/platform-bun/BunHttpServer"
 import { testHostOptions } from "../../scripts/test-host.ts"
 import * as BunRuntime from "@effect/platform-bun/BunRuntime"
 import { argv } from "bun"
-import { Data, Effect, FileSystem, Option, Path, Predicate, Schedule, Schema } from "effect"
+import { Data, Effect, FileSystem, Option, Path, Predicate, Schema } from "effect"
 import { HttpServer } from "effect/http"
 import { externalInput, matchingInput, readScratchFileSync, scratchInput } from "../read-path.ts"
 import { initScratchGit, scratchWorkInit, spawnScratchGitSync } from "../scratch-child.ts"
@@ -18,7 +18,6 @@ import { type Call, model, Result, type Seen } from "./sim.ts"
 import { Request } from "./request.ts"
 
 class RunFailed extends Data.TaggedError("RunFailed")<{ readonly message: string; readonly cause?: unknown }> {}
-class NotYet extends Data.TaggedError("NotYet")<{}> {}
 
 const toJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown))
 
@@ -124,8 +123,8 @@ const run = Effect.gen(function* () {
   if (initialized.exitCode !== 0) return yield* new RunFailed({
     message: `work --json init failed (exit ${initialized.exitCode}): ${initialized.stderr}${initialized.stdout}`,
   })
-  // The repository's checks for a land: a gate and a slower accept that reports the batch's base and fails, since
-  // only a failed accept check wakes the session (a green one says nothing).
+  // The repository's checks for a land: a gate, and an accept that reports the batch's base and fails, so a land is
+  // refused before its push until the session mends the check (sim.ts).
   yield* git(work, "config", "user.name", "work")
   yield* git(work, "config", "user.email", "work@example.com")
   yield* git(work, "config", "rift.gate", 'echo " 2 pass"')
@@ -170,17 +169,6 @@ const run = Effect.gen(function* () {
   const idle = call("the turn did not end", () => opencode.experimental.session.wait({ sessionID: session.id }))
   yield* call("the prompt was refused", () => opencode.sessions.prompt({ sessionID: session.id, text: spec.task }))
   yield* idle
-  // A land's accept check runs after the turn ends, then wakes the session: the run waits for it, up to a minute.
-  yield* Option.match(Option.fromUndefinedOr(spec.wake), {
-    onNone: () => Effect.void,
-    onSome: (said) =>
-      context.pipe(
-        Effect.filterOrFail((messages) => toJson(messages).includes(said), () => new NotYet()),
-        Effect.retry({ schedule: Schedule.spaced("250 millis"), times: 240 }),
-        Effect.catchTag("NotYet", () => Effect.void),
-        Effect.andThen(idle),
-      ),
-  })
   const messages = yield* context
   const originMain = yield* git(origin, "log", "-1", "--format=%s", "main")
   const result: Result = {

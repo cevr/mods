@@ -1564,7 +1564,7 @@ describe("a held start latches on its own model; Codex never implements", () => 
 })
 
 describe("an idle root with units to move or to land", () => {
-  const LINE = "idle with units in implement or verify: closure-flake, pkg-lower; start them or name what you wait on."
+  const LINE = "idle with units in implement: closure-flake, pkg-lower; start them or name what you wait on."
   const world = {
     sessions: { root: {}, child: { parentID: "root" } },
     steps: { root: ["closure-flake"] },
@@ -1650,28 +1650,24 @@ describe("an idle root with units to move or to land", () => {
       }),
     ))
 
-  test("verify and accepted units from the status plugin: unverified legacy ready/verify nudges to verify, accepted nudges to land", () =>
+  test("handed-back units, a legacy ready one and an older cadence field too, are one nudge to the one call that queues them", () =>
     scenario(
       Effect.gen(function* () {
-        const withUnits = (units: ReadonlyArray<{ readonly unit: string; readonly state: string; readonly since?: string; readonly verdict?: string; readonly cadence?: string }>) =>
+        const withUnits = (units: ReadonlyArray<{ readonly unit: string; readonly state: string; readonly since?: string; readonly cadence?: string }>) =>
           start({ now: WEDNESDAY }, { ...world, runs: [{ name: "p5", units: [{ unit: "closure-flake", state: "merged abc1234" }, ...units] }] })
         const minutesAgo = (minutes: number) => new Date(stamp() - minutes * 60_000).toISOString().slice(0, 16) + "Z"
-        // Legacy "ready" without an accepted verdict reads as awaiting verify.
         const legacy = yield* withUnits([{ unit: "hotfix", state: "ready", since: minutesAgo(1) }])
-        // Accepted verify units nudge to land immediately, ignoring any older cadence field.
-        const slow = yield* withUnits([{ unit: "lexer", state: "verify", verdict: "accepted r1", since: minutesAgo(5), cadence: "3 ready or 60 min" }])
+        const slow = yield* withUnits([{ unit: "lexer", state: "verify", since: minutesAgo(5), cadence: "3 ready or 60 min" }])
         const three = yield* withUnits([
-          { unit: "lexer", state: "verify", verdict: "accepted r1" },
-          { unit: "parser", state: "verify", verdict: "accepted r1" },
-          { unit: "docs", state: "verify", verdict: "accepted r1" },
+          { unit: "lexer", state: "verify" },
+          { unit: "parser", state: "verify" },
+          { unit: "docs", state: "verify" },
         ])
         for (const plugin of [legacy, slow, three]) yield* plugin.idle("root")
-        const LAND = 'land them with orchestrate({ action: "land" }).'
-        const VERIFY = 'verify them with orchestrate({ action: "verify" }).'
         for (const plugin of [legacy, slow, three]) yield* plugin.complete
-        expect(legacy.nudges.map((nudge) => nudge.text)).toEqual([`idle with units awaiting verify: hotfix; ${VERIFY}`])
-        expect(slow.nudges.map((nudge) => nudge.text)).toEqual([`idle with units accepted to land: lexer; ${LAND}`])
-        expect(three.nudges.map((nudge) => nudge.text)).toEqual([`idle with units accepted to land: lexer, parser, docs; ${LAND}`])
+        expect([legacy, slow, three].map((plugin) => plugin.nudges.map((nudge) => nudge.text))).toEqual(
+          ["hotfix", "lexer", "lexer, parser, docs"].map((units) => [`idle with units handed back: ${units}; queue them with orchestrate({ action: "land" }).`]),
+        )
       }),
     ))
 
@@ -2212,6 +2208,8 @@ describe("the options", () => {
     codex: { providers: ["openai"], script: CODEX_BUDGET },
     skill: SKILL_DIR,
     subagents: SUBAGENTS,
+    // A constrained host: at most 8 units in a batch, closed ten minutes after its first.
+    queue: { count: 8, windowMs: 600_000 },
   }
 
   test("each absent option takes its default; an undefined one is absent", () => {
@@ -2233,7 +2231,11 @@ describe("the options", () => {
       codex: { providers: ["openai", "sim"], script: CODEX_BUDGET },
         skill: SKILL_DIR,
       subagents: "orchestrator",
+      queue: defaults.queue,
     })
+    // `queue: false`: a host with a box for each run, so no batch waits.
+    expect(decode({ queue: false }).queue).toBe(false)
+    expect(decode({ queue: { count: 3, windowMs: 1 } }).queue).toEqual({ count: 3, windowMs: 1 })
     expect(decode({ subagents: "owner" }).subagents).toBe("owner")
     expect(decode({ skill: "/s" }).skill).toBe("/s")
     expect(decode({ codex: false }).codex).toBe(false)
@@ -2252,6 +2254,7 @@ describe("the options", () => {
       [{ codex: true }, '["codex"]'],
       [{ codex: { providers: ["openai", 7] } }, '["codex"]["providers"][1]'],
       [{ skill: 7 }, '["skill"]'],
+      [{ queue: { count: 0, windowMs: 1 } }, '["queue"]["count"]'],
     ]
     for (const [options, path] of malformed) {
       const exit = await Effect.runPromise(Effect.exit(Effect.scoped(start(options))))

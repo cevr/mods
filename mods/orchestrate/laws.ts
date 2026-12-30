@@ -1090,7 +1090,7 @@ export interface RunDocsProbe {
 const docSha = (n: number) => n.toString(16).padStart(40, "0")
 const unitDoc = (run: string, unit: string, name: string): DocKey => ({ run, unit: Option.some(unit), name })
 const runDoc = (run: string, name: string): DocKey => ({ run, unit: Option.none(), name })
-/** A brief as a candidate verify writes it: its base and candidate, and each unit's verified head. */
+/** A brief as a run writes it: its base and candidate, and each unit's verified head. */
 const briefOf = (base: string, head: string, units: ReadonlyArray<readonly [string, string]>) =>
   [`# brief`, "", `Base: ${base}`, `Head: ${head}`, "", ...units.map(([unit, at]) => `- ${unit} r1: head ${at}`), ""].join("\n")
 const batchOf = (run: string, id: string, base: string, head: string, units: ReadonlyArray<readonly [string, string]>) => ({
@@ -1171,6 +1171,20 @@ export const runDocsLaws = (name: string, make: Effect.Effect<RunDocsProbe, neve
           expect(Option.map(yield* docs.batch("batch-old"), (batch) => batch.verdict)).toEqual(Option.some(Option.some("accepted")))
           expect(yield* docs.get(runDoc("r1", "batch-old"))).toEqual(Option.some(briefOf(docSha(5), docSha(6), [["a", docSha(1)]])))
           expect(yield* docs.batch("batch-none")).toEqual(Option.none())
+        }),
+      ))
+
+    test("an undecided batch opened again is the last one opened: its candidate and its units; a decided one keeps its verdict", () =>
+      law(() =>
+        Effect.gen(function* () {
+          const docs = yield* RunDocs
+          yield* docs.open(batchOf("r1", "batch-1", docSha(5), docSha(6), [["a", docSha(1)], ["b", docSha(2)]]))
+          yield* docs.open(batchOf("r1", "batch-1", docSha(7), docSha(8), [["b", docSha(2)]]))
+          const read = Effect.map(docs.batch("batch-1"), Option.map((batch) => ({ heads: batch.heads, verdict: batch.verdict })))
+          expect(yield* read).toEqual(Option.some({ heads: [{ unit: "b", head: docSha(2) }], verdict: Option.none() }))
+          expect(yield* docs.get(runDoc("r1", "batch-1"))).toEqual(Option.some(briefOf(docSha(7), docSha(8), [["b", docSha(2)]])))
+          yield* docs.decide({ run: "r1", id: "batch-1", verdict: "accepted", findings: "x" })
+          expect(Option.map(yield* read, (batch) => batch.verdict)).toEqual(Option.some(Option.some("accepted")))
         }),
       ))
 

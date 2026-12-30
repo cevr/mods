@@ -150,6 +150,8 @@ export interface Ran {
 export interface Unit {
   readonly path: string
   readonly branch: string
+  /** The commit it was handed back at, which is what a merge queue's run merges; the branch's own head when absent. */
+  readonly head?: string
 }
 
 /** A batch that was pushed. */
@@ -180,7 +182,7 @@ export class LandRefused extends Schema.TaggedError<LandRefused>()("LandRefused"
 /** A batch stopped at one step; nothing was pushed. `path` is the Rift whose merge stopped it, else the integration Rift. */
 export class LandStopped extends Schema.TaggedError<LandStopped>()("LandStopped", {
   path: Schema.String,
-  step: Schema.Literals(["start", "merge", "conflict", "install", "regenerate", "gate", "focus", "merge-check", "push"]),
+  step: Schema.Literals(["start", "merge", "conflict", "install", "regenerate", "gate", "focus", "merge-check", "accept", "push"]),
   detail: Schema.String,
 }) {}
 
@@ -208,11 +210,11 @@ export const landedText = (landed: Landed, accepting: boolean, postLand = false)
     ...(removed.length > 0 ? [`To the trash: ${removed.map((unit) => unit.path).join(", ")}.`] : []),
     ...landed.kept.map((kept) => `Kept ${kept.path}: ${kept.why}`),
     accepting
-      ? `The accept check runs in the background in its own workspace (${ACCEPT}) on the batch since ${landed.base.slice(0, 9)}; it wakes this session only if it fails (a server restart runs it again): no notice means it passed. The next land need not wait for it.`
-      : "No rift.accept is configured, so no check runs after the push.",
+      ? "The accept check (rift.accept) passed on the batch before the push, and no check runs after it."
+      : "No rift.accept is configured, and no check runs after the push.",
     ...(postLand
       ? [
-          `Then the repository's post-land step (rift.postLand) runs in the background${accepting ? " after the accept check" : ""}, in its own workspace (${POST_LAND}), one at a time; it wakes this session only when it fails or its report needs action. The next land need not wait for it.`,
+          `Then the repository's post-land step (rift.postLand) runs in the background, in its own workspace (${POST_LAND}), one at a time; it wakes this session only when it fails or its report needs action. The next land need not wait for it.`,
         ]
       : []),
   ].join("\n")
@@ -269,8 +271,8 @@ export const receiptLandedText = (landed: ReceiptLanded, accepting: boolean, pos
     ...Arr.map(Arr.filter([removed], Arr.isReadonlyArrayNonEmpty), (gone) => `To the trash: ${gone.map((unit) => unit.path).join(", ")}.`),
     ...landed.kept.map((kept) => `Kept ${kept.path}: ${kept.why}`),
     Match.value(accepting).pipe(
-      Match.when(true, () => `The accept check runs in the background in its own workspace (${ACCEPT}) on the batch since ${landed.base.slice(0, 9)}; it wakes this session only if it fails (a server restart runs it again): no notice means it passed. The next land need not wait for it.`),
-      Match.orElse(() => "No rift.accept is configured, so no check runs after the push."),
+      Match.when(true, () => "The accept check (rift.accept) passed on the batch before the push, and no check runs after it."),
+      Match.orElse(() => "No rift.accept is configured, and no check runs after the push."),
     ),
     ...Arr.filter(
       [`Then the repository's post-land step (rift.postLand) runs in the background, in its own workspace (${POST_LAND}), one at a time; it wakes this session only when it fails or its report needs action. The next land need not wait for it.`],
@@ -291,7 +293,7 @@ export const postLandedText = (units: ReadonlyArray<Unit>, ran: PostLanded): str
 /** The wake a background accept check that failed sends; a green one sends none. */
 export const acceptFailedText = (units: ReadonlyArray<Unit>, accept: Ran): string =>
   [
-    `${LAND}: the accept check for ${branches(units)} FAILED (${exitWords(accept)}) in ${accept.seconds}s. The batch is already pushed: fix forward. Log: ${accept.log}`,
+    `${LAND}: the accept check for ${branches(units)} FAILED (${exitWords(accept)}) in ${accept.seconds}s. The batch was not pushed. Log: ${accept.log}`,
     digest(accept.output, 20),
   ].join("\n")
 
@@ -373,6 +375,8 @@ export const explainLand = (failure: GateMissing | LandRefused | LandStopped): s
           return `The focused gate of ${failure.path} failed (it held no current receipt, so the land ran it); nothing was pushed. Fix it in the workspace and land again:\n${failure.detail}`
         case "merge-check":
           return `The merge check failed on the merged batch in ${failure.path}; nothing was pushed. Route each failure to the workspace whose diff it touches:\n${failure.detail}`
+        case "accept":
+          return `The accept check failed on the batch in ${failure.path}; nothing was pushed.\n${failure.detail}`
         case "push":
           return `The push from ${failure.path} failed: ${failure.detail}`
         default:

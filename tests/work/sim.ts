@@ -7,7 +7,7 @@
 //   (refused: the commit is found nowhere else); remove it with force; call `shll`, a one-letter miss of
 //   `shell`; then a closing line.
 // - `work land`: create a workspace for `feat/x`; commit a file in it through the shell; land it by
-//   `workspaces`; then a closing line, again after the wake.
+//   `workspaces` (refused: its accept check is red); mend that check; land it again; then a closing line.
 // - `work bare`: list with `work`, then call the retired `rift` name (pointed at `work` by cmd/tool-names); then a closing line.
 // - Anything else: one line.
 import { Effect, Option, Predicate, Schema } from "effect"
@@ -123,6 +123,8 @@ const scripts = (workspace: string): ReadonlyArray<readonly [string, ReadonlyArr
     [
       { kind: "tool", name: "work", input: { action: "create", branch: BRANCH } },
       commit(LAND_SUBJECT, workspace, "echo landed > landed.txt && git add landed.txt && "),
+      { kind: "tool", name: "work", input: { action: "land", workspaces: ["feat-x"] } },
+      { kind: "tool", name: "shell", input: { command: `git config rift.accept 'echo " 1 pass"'`, description: "Mend the accept check" } },
       { kind: "tool", name: "work", input: { action: "land", workspaces: ["feat-x"] } },
     ],
   ],

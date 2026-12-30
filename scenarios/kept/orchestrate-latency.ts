@@ -2,22 +2,22 @@
 // the rows the ledger wrote still reach the root's records (LV-2b), through kernel cells as a real root calls them.
 // Each call's answer time is taken inside its cell, from the tool's call to its answer, and kept in the evidence
 // (`<evidence>/orchestrate-latency.tsv`: action, units, ms, the call's start in epoch ms), `LATENCY_SAMPLES` of each
-// kind (5 by default): a lane, a verify of one unit and of two, a land, a status.
-// A call that runs past the cell's hold (a land's push does, at the installed pair too) is followed to its end and timed
-// to the letter it sends. Its laws: every call answers (none fails), and after the calls the fold of the root's records
+// kind (5 by default): a lane, a land of one unit and of two, a status. A land answers once its units are queued; its
+// batch's run is waited out on the ledger, on no call's time.
+// A call that runs past the cell's hold is followed to its end and timed to the letter it sends. Its laws: every call answers (none fails), and after the calls the fold of the root's records
 // gives the very unit rows the scratch ledger holds, every field of every row. Answer time itself is the evidence, not
 // a law: on a shared machine it moves with the load (cmd/orchestrate/answer-latency.test.ts holds the count law).
 import { Array as Arr, Clock, Config, Effect, FileSystem, Option, Order, Predicate, Schema } from "effect"
 import { laneNote } from "../../mods/orchestrate/tools.ts"
 import { REPOSITORY_RUN } from "../../mods/orchestrate/record.ts"
 import { ORCHESTRATOR } from "../../mods/orchestrate/role.ts"
-import { batchFindingsName, requestName, SPEC } from "../../mods/orchestrate/run-docs.ts"
+import { requestName, SPEC } from "../../mods/orchestrate/run-docs.ts"
 import { foldStores } from "../../mods/log-view/stores-fold.ts"
 import { LEDGER_BINARY, ledgerStoreIn, ledgerUnits } from "../../tests/ledger.ts"
 import { cell, context, lettered, printed, quote, session, settled, until } from "../runner/drive.ts"
-import { gitEnv, projectOrigin, REPO } from "./project-origin.ts"
+import { gitEnv, projectOrigin, queueAtOnce, REPO } from "./project-origin.ts"
 import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
-import { exec, type Server, SIM_OPUS } from "../runner/server.ts"
+import { exec, type Server } from "../runner/server.ts"
 import { gate } from "../runner/kit.ts"
 import type { ChildProcessSpawner } from "effect/process"
 
@@ -98,7 +98,8 @@ const docPut = (m: Machine, run: string, unit: Option.Option<string>, name: stri
   })
 
 /** The run the scratch ledger holds `unit` in. */
-const runOf = (m: Machine, unit: string) => Effect.sync(() => Arr.findFirst(ledgerUnits(m.server.ledgerDir, REPO), (row) => row.id === unit).pipe(Option.map((row) => row.run)))
+const runOf = (m: Machine, unit: string) =>
+  until(Effect.sync(() => Arr.findFirst(ledgerUnits(m.server.ledgerDir, REPO), (row) => row.id === unit).pipe(Option.map((row) => row.run))), Option.isSome, 10_000).pipe(Effect.map(({ value }) => value))
 
 /** A unit's document, put in the run its lane opened it in. */
 const unitDocPut = (m: Machine, unit: string, name: string, body: string) =>
@@ -142,7 +143,7 @@ const implement = (m: Machine, lanes: ReadonlyArray<readonly [string, string]>) 
       yield* fs.writeFileString(`${path}/${unit}-r1.txt`, `${unit} r1\n`).pipe(Effect.orDie)
       yield* m.git(path, ["add", "-A"])
       yield* m.git(path, ["commit", "-qm", `feat: ${unit} r1`])
-      yield* unitDocPut(m, unit, requestName(1), `Head: ${yield* m.git(path, ["rev-parse", "HEAD"])}\n`)
+      yield* unitDocPut(m, unit, requestName(1), `Head: ${yield* m.git(path, ["rev-parse", "HEAD"])}\nLaw: test -f ${unit}-r1.txt\n`)
       children.push(yield* startHeld(m, "implementor", "sim/sim-model", { run: REPOSITORY_RUN, unit, round: 1 }, `round 1 ${laneNote(path)}`, `${unit}-i1`, `implementor ${unit} r1: ready ${requestName(1)}`))
     }
     for (const [unit] of lanes) yield* m.gate.open(`${unit}-i1`)
@@ -152,23 +153,14 @@ const implement = (m: Machine, lanes: ReadonlyArray<readonly [string, string]>) 
     yield* caughtUp(m)
   })
 
-/** The batch a verify answer opened. */
-const batchOf = (said: Timed) =>
+/** A land of `units`, timed, then its batch's run waited out: every one of them landed on the ledger. */
+const land = (m: Machine, units: ReadonlyArray<string>, log: Array<Timed>) =>
   Effect.gen(function* () {
-    const found = Option.fromNullishOr(/Batch opened on the ledger: run (\S+), batch (\S+)\./.exec(said.text))
-    if (Option.isNone(found)) return yield* new ScenarioFailed({ step: "verify", reason: `no batch opened in the verify answer (${said.ms} ms): ${said.text.slice(0, 600)}` })
-    return { run: found.value[1] ?? "", name: found.value[2] ?? "", head: /Head: ([0-9a-f]{40})/.exec(said.text)?.[1] ?? "" }
-  })
-
-/** The batch's verifier run to an accepted hand-back, its findings put first. */
-const accept = (m: Machine, batch: { readonly run: string; readonly name: string; readonly head: string }, units: ReadonlyArray<string>) =>
-  Effect.gen(function* () {
-    const findings = batchFindingsName(batch.name)
-    const line = `verifier ${batch.name} r1: accepted ${findings}`
-    yield* docPut(m, batch.run, Option.none(), findings, `${line}\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n${units.map((unit) => `| ${unit} | r1 | accepted |`).join("\n")}\n`)
-    const child = yield* startHeld(m, "verifier", `anthropic/${SIM_OPUS}`, { run: batch.run, unit: batch.name, round: 1 }, `verify ${batch.name}`, `${batch.name}-v`, `${line}\nverify: say Head: ${batch.head}`)
-    yield* m.gate.open(`${batch.name}-v`)
-    yield* ended(m, child)
+    const said = yield* timed(m, { action: "land", units }, log)
+    const rows = Effect.sync(() => ledgerUnits(m.server.ledgerDir, REPO).filter((row) => units.includes(row.id)))
+    const ended = yield* until(rows, (found) => found.filter((row) => row.status === "landed").length === units.length, 120_000)
+    if (!ended.held) return yield* new ScenarioFailed({ step: `land ${units.join(", ")}`, reason: `not landed: ${ended.value.map((row) => `${row.id} ${row.status} ${row.phase} r${row.round}`).join(", ")}; the call answered: ${said.text.slice(0, 400)}` })
+    yield* caughtUp(m)
   })
 
 /** Every record the session's log holds, wherever a part or a note keeps it (`record`, `records`). */
@@ -220,12 +212,12 @@ const foldedUnits = (m: Machine) =>
  * The root caught up with the ledger before the next call is typed: no session runs and its records fold to every
  * unit row the ledger holds, every field. A rows note that lands just after a prompt would be the turn's last
  * message, and the sim model answers the last message; waiting here keeps each call's prompt the one it answers. At
- * most 30 s, not a law (the fold's law is checked at the end).
+ * most 3 s (a held note, as a land's is, folds only with the root's next turn), not a law (the fold's law is checked at the end).
  */
 const caughtUp = (m: Machine) =>
   Effect.gen(function* () {
     const stored = () => jsonOf(ledgerUnits(m.server.ledgerDir, REPO))
-    const caught = yield* until(foldedUnits(m), (units) => bytesOf(units) === bytesOf(stored()), 30_000)
+    const caught = yield* until(foldedUnits(m), (units) => bytesOf(units) === bytesOf(stored()), 3_000)
     // A fold that never caught up is kept as evidence, both sides.
     const fs = yield* FileSystem.FileSystem
     if (!caught.held) yield* fs.writeFileString(`${m.evidence}/orchestrate-latency-behind.jsonl`, `${encodeJson({ folded: caught.value, stored: stored() })}\n`, { flag: "a" }).pipe(Effect.orDie)
@@ -251,6 +243,7 @@ export const orchestrateLatency: Scenario = {
     const server = yield* scratch.server
     const env = gitEnv(server.home)
     yield* projectOrigin(server)
+    yield* queueAtOnce(server)
     const root = yield* session(server)
     // The root runs on the orchestrator agent, whose section carries the rules (mods/orchestrate/orchestrator.md, written
     // into agents.json): no skill is loaded, and the scratch home needs no file from the owner's.
@@ -267,27 +260,23 @@ export const orchestrateLatency: Scenario = {
     }
     const log: Array<Timed> = []
     const began = yield* Clock.currentTimeMillis
-    // One unit at a time: lane, implement, verify, accept, land.
+    // One unit at a time: lane, implement, land.
     for (const i of Arr.range(1, samples)) {
       const unit = `s${i}`
       const path = yield* lane(m, unit, log)
       yield* implement(m, [[unit, path]])
-      const batch = yield* batchOf(yield* timed(m, { action: "verify", units: [unit] }, log))
-      yield* accept(m, batch, [unit])
-      yield* timed(m, { action: "land", units: [unit] }, log)
-      // A land that ran past the hold lands all the same: the next unit waits for it on the ledger.
-      yield* until(Effect.sync(() => ledgerUnits(m.server.ledgerDir, REPO).some((row) => row.id === unit && row.status === "landed")), (landed) => landed, 60_000)
+      yield* land(m, [unit], log)
     }
-    // Two units at a time: lane both, implement both, verify the pair.
+    // Two units at a time: lane both, implement both, land the pair as one batch.
     for (const i of Arr.range(1, samples)) {
       const pair = [`a${i}`, `b${i}`] as const
       const lanes: Array<readonly [string, string]> = []
       for (const unit of pair) lanes.push([unit, yield* lane(m, unit, log)])
       yield* implement(m, lanes)
-      yield* batchOf(yield* timed(m, { action: "verify", units: [...pair] }, log))
+      yield* land(m, pair, log)
     }
     for (const _ of Arr.range(1, samples)) yield* timed(m, { action: "status" }, log)
-    const kinds = [["lane", 1], ["verify", 1], ["verify", 2], ["land", 1], ["status", 0]] as const
+    const kinds = [["lane", 1], ["land", 1], ["land", 2], ["status", 0]] as const
     const table = kinds.map(([action, units]) => {
       const each = spread(log.flatMap((call) => Option.toArray(Option.map(Option.liftPredicate(call, (found) => found.action === action && found.units === units), (found) => found.ms))))
       return `${action}(${units}): n ${each.n}, median ${each.median} ms, p95 ${each.p95} ms, max ${each.max} ms`

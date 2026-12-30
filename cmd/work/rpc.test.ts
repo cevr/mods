@@ -7,7 +7,7 @@
 // orchestrate lane removed and made again under its unit's name. Its tests register through
 // sim-tui/effect-test.ts, as heavy-footer's do.
 import { describe, expect } from "bun:test"
-import { Cause, Effect, Exit, Layer, Match, Option, Predicate, Schema } from "effect"
+import { Cause, Deferred, Effect, Exit, Fiber, Layer, Match, Option, Predicate, Schema } from "effect"
 import * as MemoryDebts from "@dotfiles/opencode-work/memory/debts"
 import * as MemoryLanding from "@dotfiles/opencode-work/memory/landing"
 import * as MemoryNotices from "@dotfiles/opencode-work/memory/notices"
@@ -15,7 +15,7 @@ import * as MemoryRifts from "@dotfiles/opencode-work/memory/rifts"
 import * as MemorySessionDirectories from "@dotfiles/opencode-work/memory/session-directories"
 import * as MemoryWorkbox from "@dotfiles/opencode-work/memory/workbox"
 import { baseName } from "@dotfiles/opencode-work/rift"
-import { Created, Inspected, LandAnswered, Listed, RIFT_RPC } from "@dotfiles/opencode-work/rpc"
+import { Created, Inspected, Attempted, Listed, RIFT_RPC } from "@dotfiles/opencode-work/rpc"
 import { RiftFailed, Rifts } from "@dotfiles/opencode-work/service"
 import { effectTest } from "../../sim-tui/effect-test.ts"
 import Work, { make } from "./server.ts"
@@ -160,7 +160,7 @@ const NAMES = ["one", "two", "feat-x"]
 const PATHS = ["/code/.work/app/feat-x", "/code/.work/app/feat-y", "/code/.work/app/one", "/elsewhere"]
 const TARGETS = ["feat-x", "feat-y", "p5/db", "nope", "/code/.work/app/one"]
 
-/** One generated call: a create (some named), a list, an inspect, or a land (some with a `{ path, unit }` entry). */
+/** One generated call: a create (some named), a list, an inspect, or a land, the tool's on both worlds. */
 const callOf = (random: () => number): Call => {
   const pick = (list: ReadonlyArray<string>) => list[Math.floor(random() * list.length)] || "none"
   const roll = random()
@@ -172,7 +172,6 @@ const callOf = (random: () => number): Call => {
   if (roll < 0.55) return { method: "list", input: {} }
   if (roll < 0.75) return { method: "inspect", input: { path: pick(PATHS) } }
   const first = pick(TARGETS)
-  if (random() < 0.3) return { method: "land", input: { rifts: [first, { path: "/code/.work/app/two", unit: "two" }] } }
   return { method: "land", input: { rifts: [first] } }
 }
 
@@ -191,7 +190,6 @@ const rpcAnswer = (rpc: (method: string, input: Ask) => Effect.Effect<object, un
     const answer = yield* rpc(call.method, { sessionID: SESSION, ...call.input })
     if (call.method === "create") return textOf(yield* Schema.decodeUnknownEffect(Created)(answer))
     if (call.method === "list") return textOf(yield* Schema.decodeUnknownEffect(Listed)(answer))
-    if (call.method === "land") return textOf(yield* Schema.decodeUnknownEffect(LandAnswered)(answer))
     const inspected = yield* Schema.decodeUnknownEffect(Inspected)(answer)
     // An inspect of a path that is no workspace fails; the tool's list then has no line for it.
     if (inspected.outcome === "failed") return "not listed"
@@ -205,8 +203,8 @@ describe("the rift RPC of the work plugin", () => {
       Effect.gen(function* () {
         const { rpcs, methods } = yield* start(worldOf())
         expect([...rpcs.keys()]).toEqual([RIFT_RPC.id])
-        expect([...(rpcs.get(RIFT_RPC.id)?.keys() ?? [])].sort()).toEqual(["create", "describe", "inspect", "land", "list"])
-        expect([...(methods.get(RIFT_RPC.id) ?? [])].sort()).toEqual(["create", "describe", "inspect", "land", "list"])
+        expect([...(rpcs.get(RIFT_RPC.id)?.keys() ?? [])].sort()).toEqual(["attempt", "create", "describe", "inspect", "list"])
+        expect([...(methods.get(RIFT_RPC.id) ?? [])].sort()).toEqual(["attempt", "create", "describe", "inspect", "list"])
       }),
     ),
     hangGuard("local-fixture"),
@@ -255,7 +253,7 @@ describe("the rift RPC of the work plugin", () => {
   )
 
   effectTest(
-    "over generated calls, create, list, inspect and land answer what the tool answers for the same input on a twin world",
+    "over generated calls, with lands between them, create, list and inspect answer what the tool answers for the same input on a twin world",
     Effect.scoped(
       Effect.gen(function* () {
         for (const seed of Array.from({ length: 40 }, (_, n) => n + 1)) {
@@ -265,7 +263,7 @@ describe("the rift RPC of the work plugin", () => {
           for (const _ of Array.from({ length: 12 })) {
             const call = callOf(random)
             const expected = yield* toolAnswer(byTool.tool, call)
-            const got = yield* rpcAnswer(byRpc.rpc, call)
+            const got = yield* Match.value(call.method).pipe(Match.when("land", () => toolAnswer(byRpc.tool, call)), Match.orElse(() => rpcAnswer(byRpc.rpc, call)))
             expect({ seed, call, got }).toEqual({ seed, call, got: expected })
             yield* settle
           }
@@ -326,17 +324,25 @@ describe("the rift RPC of the work plugin", () => {
   )
 
   effectTest(
-    "the RPC and the tool share one model: a land over the RPC runs its accept check, which wakes no one when it passes, and a malformed ask is refused in words",
+    "an attempt over the RPC merges, checks and pushes the units it is asked for and wakes no one; another's integration workspace answers busy; a malformed ask is refused in words",
     Effect.scoped(
       Effect.gen(function* () {
         const world = worldOf()
         const { rpc, woken } = yield* start(world)
-        const landed = yield* Schema.decodeUnknownEffect(LandAnswered)(yield* rpc("land", { sessionID: SESSION, rifts: [{ path: "/code/.work/app/feat-x", unit: "x" }] }))
-        expect(textOf(landed)).toStartWith("Landed 1 workspace(s) as one push")
+        const ask = { sessionID: SESSION, source: SOURCE, batch: "batch-1", units: [{ unit: "x", path: "/code/.work/app/feat-x", head: "abc1234", law: "bun test ./x.test.ts" }] }
+        const hold = yield* Deferred.make<void>()
+        world.landing.checkHold.gate = Deferred.await(hold)
+        const first = yield* Effect.forkChild(rpc("attempt", ask))
         yield* settle
-        expect([world.landing.steps.some((step) => step.startsWith("accept ")), woken]).toEqual([true, []])
-        const malformed = yield* Schema.decodeUnknownEffect(LandAnswered)(yield* rpc("land", { sessionID: SESSION }))
-        expect(malformed).toEqual({ outcome: "failed", message: expect.stringContaining("not a work land") })
+        expect(yield* Schema.decodeUnknownEffect(Attempted)(yield* rpc("attempt", { ...ask, batch: "batch-2" }))).toEqual({ outcome: "busy", message: expect.stringContaining("the run of batch-1") })
+        yield* Deferred.succeed(hold, void 0)
+        const ended = yield* Schema.decodeUnknownEffect(Attempted)(yield* Fiber.join(first))
+        expect(ended).toMatchObject({ outcome: "ran", attempt: { landed: [{ unit: "x" }], fallen: [], moved: false } })
+        yield* settle
+        const kinds = world.landing.steps.map((step) => step.split(" ")[0])
+        expect([kinds.indexOf("accept") < kinds.indexOf("push"), kinds.lastIndexOf("accept"), woken]).toEqual([true, kinds.indexOf("accept"), []])
+        const malformed = yield* Schema.decodeUnknownEffect(Attempted)(yield* rpc("attempt", { sessionID: SESSION }))
+        expect(malformed).toEqual({ outcome: "failed", message: expect.stringContaining("not a work attempt") })
       }),
     ),
     hangGuard("local-fixture"),

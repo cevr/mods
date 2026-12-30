@@ -8,10 +8,10 @@
 // not pushed: each Rift answered green or red, every Rift kept. With
 // `rift.mergeCheck` a land goes by receipts (`cover`, `mergeGate`, `recordOf`, `afterPush`): never the full
 // gate. The plugin calls this and nothing else.
-import { Array as Arr, Cause, Clock, Context, Data, DateTime, Effect, Layer, Option, Predicate, Random, Result, Scope, Semaphore } from "effect"
+import { Array as Arr, Cause, Clock, Context, Data, DateTime, Effect, Layer, Match, Option, Predicate, Result, Scope, Semaphore } from "effect"
 import { findRift, isPath, resolvePath } from "./find.ts"
 import { focusLine, shareOf, type Covered, type Receipt, type Standing } from "./receipt.ts"
-import { CHECK_EVERY, RESUMED, baseOf, forcedLine, headOf, loadedLine, loadWord, observe, overloaded, owe, pay, pays, phase, ran, unitsOf, type Debts, type OwedAccept, type Trigger } from "./owed.ts"
+import { CHECK_EVERY, baseOf, forcedLine, headOf, loadedLine, loadWord, observe, overloaded, owe, pay, pays, phase, ran, unitsOf, type Debts, type Trigger } from "./owed.ts"
 import {
   ACCEPT,
   GateMissing,
@@ -20,7 +20,6 @@ import {
   LandRefused,
   LandStopped,
   POST_LAND,
-  acceptFailedText,
   checkAcceptedText,
   checkedText,
   digest,
@@ -29,6 +28,7 @@ import {
   landedText,
   postLandedText,
   ACCEPT_APART,
+  acceptFailedText,
   RECEIPT_CLI,
   receiptLandedText,
   receiptLines,
@@ -56,7 +56,10 @@ import {
   type InputRefused,
   type RiftInput,
 } from "./rift.ts"
-import { Landing, Notices, PostLandClaim, PostLandDebts, Rifts, SessionDirectories, Workbox, type NotOnWorkbox, RiftFailed, type SessionUnreadable, type WorkboxCommand } from "./service.ts"
+import type { AttemptAsk } from "./rpc.ts"
+import type { Attempt, Fallen, RunUnit } from "./rpc.ts"
+import { falloutOf, lawsOf, type LineRun, ranLines, type RunLine, stepLine } from "./run.ts"
+import { Landing, MAIN_MOVED, Notices, PostLandClaim, PostLandDebts, Rifts, SessionDirectories, Workbox, type NotOnWorkbox, RiftFailed, type SessionUnreadable, type WorkboxCommand } from "./service.ts"
 import { explainRefusal, removal, StepRunning, type RemoveRefused, type Workspace } from "./workspace.ts"
 
 export { resolvePath }
@@ -87,6 +90,8 @@ export class RiftTool extends Context.Service<
      * no such field) detaches the new Rift at that commit (`CreateRequest.at`).
      */
     readonly run: (sessionID: string, input: RiftInput, at?: Option.Option<string>) => Effect.Effect<Answer, Failure>
+    /** One attempt of a merge queue's run (run.ts), for the rift mod's RPC alone. LandRefused: the integration workspace is busy. */
+    readonly attempt: (ask: AttemptAsk) => Effect.Effect<Attempt, Failure>
   }
 >()("dotfiles-opencode/rift/RiftTool") {}
 
@@ -280,14 +285,14 @@ export const layer = Layer.effect(
       }).pipe(Effect.catch((failure: RiftFailed) => Effect.succeed(failureText(failure))))
 
     /**
-     * A batch landed by receipts: its accept check in its own Rift (ACCEPT), put at origin's newest default
-     * branch, its receipt written for the verifier, with `env` beside RIFT_LAND_BASE. The integration Rift is free meanwhile.
+     * A batch checked by receipts, not pushed: its accept check in its own Rift (ACCEPT), put at origin's newest default
+     * branch, its receipt written for the verifier. The integration Rift is free meanwhile.
      */
-    const acceptApart = (source: string, main: string, units: ReadonlyArray<Unit>, command: string, base: string, env: Readonly<Record<string, string>> = {}) => {
+    const acceptApart = (source: string, main: string, units: ReadonlyArray<Unit>, command: string, base: string) => {
       const checkIn = Effect.fn("RiftTool.acceptApart")(function* (path: string) {
         const started = yield* landing.start(path, main)
         yield* landing.install(path, started.previous)
-        return (yield* landing.receipted(path, "accept", command, { ...env, RIFT_LAND_BASE: base })).ran
+        return (yield* landing.receipted(path, "accept", command, { RIFT_LAND_BASE: base })).ran
       })
       return claimed(Effect.tap(keptRift(source, ACCEPT), (path) => Effect.sync(() => busy.set(path, `the accept check of ${branchList(units)} runs there`)))).pipe(
         Effect.flatMap((path) => checkIn(path).pipe(Effect.ensuring(Effect.sync(() => busy.delete(path))))),
@@ -307,7 +312,7 @@ export const layer = Layer.effect(
           ),
           Effect.catch((failure: RiftFailed) =>
             notices.wake(sessionID, {
-              text: `${LAND}: the accept check for ${units.map((unit) => unit.branch).join(", ")} did not run: ${failureText(failure)}. The batch is already pushed.`,
+              text: `${LAND}: the accept check for ${units.map((unit) => unit.branch).join(", ")} did not run: ${failureText(failure)}. The batch was not pushed; land again.`,
               description: `${LAND} · accept did not run`,
             }),
           ),
@@ -395,33 +400,6 @@ export const layer = Layer.effect(
       return Effect.asVoid(claim.holdIfFree(step))
     }
 
-    /** Changes the owed accept checks, as one step against every other writer on the host. */
-    const changeAccepts = (change: (owed: Debts["accepts"]) => Debts["accepts"]) => debts.update((kept) => ({ ...kept, accepts: change(kept.accepts) }))
-
-    /**
-     * The owed accept check `owed`, if it is still owed once its runner holds the host's post-land claim (so
-     * two servers, or the land and a minute check, never run it twice at once, and it never overlaps a
-     * post-land step), in the accept Rift (ACCEPT), `rift.accept` run as it is with `env`: a resumed run (a
-     * minute check's, after a restart) has RESUMED=1 there, which its receipt names. A red or unrun one wakes
-     * the landing session (a session gone since is logged and skipped, as a post-land wake is); then the debt
-     * is cleared, so a restart between the two wakes it twice rather than never. `kept` false: its debt could
-     * not be written, so it runs anyway.
-     */
-    const runAccept = (owed: OwedAccept, env: Readonly<Record<string, string>>, kept = true) =>
-      Effect.gen(function* () {
-        const still = !kept || (yield* debts.read).accepts.some((each) => each.id === owed.id)
-        if (!still) return
-        yield* accept(owed.sessionID, owed.units, acceptApart(owed.source, owed.main, owed.units, owed.command, owed.base, env))
-        yield* changeAccepts((all) => all.filter((each) => each.id !== owed.id))
-      })
-
-    /** Writes `owed` as owed; answers whether it was written (a failed write is logged, and the check runs unowed). */
-    const oweAccept = (owed: OwedAccept) =>
-      changeAccepts((all) => [...all, owed]).pipe(
-        Effect.as(true),
-        Effect.catch((failure: RiftFailed) => Effect.as(Effect.logWarning("rift: the accept check could not be owed", failure), false)),
-      )
-
     /** Writes the batch's post-land step as the source's owed one (over the lands owed before it); a failed write wakes the session. */
     const owePostLand = (sessionID: string, source: string, main: string, units: ReadonlyArray<Unit>, command: string, base: string, head: string) =>
       Effect.flatMap(Clock.currentTimeMillis, (now) => changeOwed((all) => owe(all, { source, main, command, sessionID, land: { base, head, units, at: now } }))).pipe(
@@ -429,19 +407,12 @@ export const layer = Layer.effect(
         Effect.catch((failure: RiftFailed) => notices.wake(sessionID, notRun(units, failure))),
       )
 
-    /** Each owed accept check no one runs now, one at a time, before any post-land step: a minute check's. */
-    const checkAccepts = Effect.gen(function* () {
-      const owed = (yield* debts.read).accepts
-      yield* Effect.forEach(owed, (each) => claim.holdIfFree(runAccept(each, { [RESUMED]: "1" })), { discard: true })
-    })
-
     /**
-     * One periodic check: the owed accept checks first, whatever the load; then read the load while a step is
+     * One periodic check: read the load while a step is
      * owed, and run each owed step once the readings settled, or loaded once LOADED_EVERY has passed since its
      * last run; never while another run holds the claim.
      */
     const check = Effect.gen(function* () {
-      yield* checkAccepts.pipe(Effect.catch((failure) => Effect.logWarning("rift: the owed accept check failed", failure)))
       const all = (yield* debts.read).owed
       if (all.length === 0) return
       const { readings, now } = yield* reading
@@ -603,30 +574,20 @@ export const layer = Layer.effect(
     )
 
     /**
-     * After the push: the accept check and the post-land step are owed first, both, so a restart from here on
-     * loses neither; then, in the background and in order, the accept check (in its own Rift, ACCEPT, under
-     * the post-land claim, so the integration Rift is free at the answer), then the post-land step.
+     * After the push: the repository's own post-land step is owed, so a restart from here on does not lose it, then run
+     * in the background. It verifies nothing the push rests on: every check ran before it.
      */
     const afterPush = Effect.fn("RiftTool.afterPush")(function* (sessionID: string, source: string, units: ReadonlyArray<Unit>, config: LandConfig, base: string, head: string) {
-      const at = yield* Clock.currentTimeMillis
-      const accepted = Option.fromUndefinedOr(config.accept)
       const postLand = Option.fromUndefinedOr(config.postLand)
-      const id = `${head}-${at}-${yield* Random.nextInt}`
-      const owed = Option.map(accepted, (command): OwedAccept => ({ id, source, main: config.main, command, sessionID, base, head, units, at }))
-      const kept = yield* Option.match(owed, { onNone: () => Effect.succeed(false), onSome: oweAccept })
-      if (Option.isSome(postLand)) yield* owePostLand(sessionID, source, config.main, units, postLand.value, base, head)
-      const after = Option.match(postLand, {
-        onNone: () => Effect.void,
-        onSome: () => runOwed(source, "land").pipe(Effect.catch((failure: RiftFailed) => notices.wake(sessionID, notRun(units, failure)))),
-      })
-      const accepting = Option.match(owed, {
-        onNone: () => Effect.void,
-        onSome: (one) =>
-          claim.hold(runAccept(one, {}, kept)).pipe(
-            Effect.catch((failure: RiftFailed) => Effect.logWarning("rift: the accept check could not take the post-land claim; the minute check runs it", failure)),
-          ),
-      })
-      yield* Effect.forkIn(Effect.andThen(accepting, after), scope)
+      if (Option.isNone(postLand)) return
+      yield* owePostLand(sessionID, source, config.main, units, postLand.value, base, head)
+      yield* Effect.forkIn(runOwed(source, "land").pipe(Effect.catch((failure: RiftFailed) => notices.wake(sessionID, notRun(units, failure)))), scope)
+    })
+
+    /** One red accept check of a candidate not pushed yet stops the land. */
+    const acceptGate = Effect.fn("RiftTool.acceptGate")(function* (integration: string, command: string, base: string) {
+      const ran = yield* landing.check(integration, "accept", command, { RIFT_LAND_BASE: base })
+      if (ran.code !== 0) return yield* new LandStopped({ path: integration, step: "accept", detail: ranDetail(ran) })
     })
 
     const land = Effect.fn("RiftTool.land")(function* (sessionID: string, directory: string, source: string, input: RiftInput) {
@@ -736,8 +697,12 @@ export const layer = Layer.effect(
           onNone: () => fullGate(integration, Option.fromUndefinedOr(gate)),
           onSome: (command) => pushedMergeGate(integration, covered, command, started.base),
         })
+        // Every check runs before main moves: nothing verifies after the push.
+        yield* Effect.forEach(Option.toArray(Option.fromUndefinedOr(config.accept)), (command) =>
+          acceptGate(integration, command, started.base).pipe(Effect.catchTag("RiftFailed", (failure) => Effect.fail(stopped("accept", failure.message)))),
+        )
         const pushed = yield* landing.push(integration, config.main).pipe(Effect.mapError((failure) => stopped("push", failure.message)))
-        // Owed at once: a restart from here on (the record, the trashing) loses neither the accept check nor the post-land step.
+        // Owed at once: a restart from here on (the record, the trashing) does not lose the post-land step.
         yield* afterPush(sessionID, source, units, config, started.base, pushed.split(" ")[0] ?? "")
         const record = yield* recordOf(integration, started.base, gated)
 
@@ -747,18 +712,123 @@ export const layer = Layer.effect(
           if (why !== undefined) kept.push({ path: unit.path, why })
         }
         const landed = { units, main: config.main, base: started.base, pushed, locks: [...new Set(locks)], kept }
-        const acceptsAfter = Predicate.isNotUndefined(config.accept)
+        const accepted = Predicate.isNotUndefined(config.accept)
         const postLands = Predicate.isNotUndefined(config.postLand)
         return {
           text: Gated.$match(gated, {
-            Gate: ({ ran }) => landedText({ ...landed, gate: ran } satisfies Landed, acceptsAfter, postLands),
-            Receipts: (by) => receiptLandedText({ ...landed, covered: by.covered, merge: Option.map(by.merge, (done) => done.ran), record }, acceptsAfter, postLands),
+            Gate: ({ ran }) => landedText({ ...landed, gate: ran } satisfies Landed, accepted, postLands),
+            Receipts: (by) => receiptLandedText({ ...landed, covered: by.covered, merge: Option.map(by.merge, (done) => done.ran), record }, accepted, postLands),
           }),
           // A pushed land names what it pushed and each workspace's head it merged, for a reader that records lands (the
           // orchestrate plugin's commitments); a land that did not push names neither.
           metadata: { action: "land" as const, source, path: integration, rifts: paths, pushed: pushed.split(" ")[0] ?? "", landed: found.map((each) => ({ path: each.unit.path, head: each.head })) },
         }
       }).pipe(Effect.ensuring(Effect.sync(() => (accepting ? undefined : busy.delete(integration)))))
+    })
+
+    /** A unit of a run as the batch merges it, or why it cannot be merged. */
+    const lanedUnit = (each: RunUnit, source: string) =>
+      unitOf(each.path, source).pipe(
+        Effect.map(({ unit }) => ({ ...unit, unit: each.unit, head: each.head })),
+        Effect.catch((failure) => Effect.fail<Fallen>({ unit: each.unit, line: "workspace", detail: explain(failure) })),
+      )
+
+    /** One unit merged onto the candidate, or why it falls out: the files it conflicts in, or what Git said. */
+    const merging = (integration: string, unit: Unit & { readonly unit: string }, config: LandConfig) =>
+      landing.merge(integration, unit, config).pipe(
+        Effect.catch((failure: RiftFailed) => Effect.fail<Fallen>({ unit: unit.unit, line: "merge", detail: failureText(failure) })),
+        Effect.flatMap((merged) =>
+          Match.value(merged).pipe(
+            Match.tag("Conflict", ({ files }) => Effect.fail<Fallen>({ unit: unit.unit, line: "conflict", detail: files.join(", ") })),
+            Match.orElse(() => Effect.void),
+          ),
+        ),
+      )
+
+    /** `units` as one candidate on main, before its lines: installed and regenerated; a step that fails is a red line. */
+    const candidateReady = (integration: string, previous: string, config: LandConfig): Effect.Effect<Option.Option<RunLine>> =>
+      Effect.gen(function* () {
+        yield* landing.install(integration, previous).pipe(Effect.mapError((failure) => stepLine("install", failure.message)))
+        yield* landing.regenerate(integration, config).pipe(Effect.mapError((failure) => stepLine("regenerate", failure.message)))
+      }).pipe(Effect.as(Option.none<RunLine>()), Effect.catch((line) => Effect.succeed(Option.some(line))))
+
+    /** Every line of the candidate: the repository's check with the units' laws, then its accept check when those are green. */
+    const candidateLines = Effect.fn("RiftTool.candidateLines")(function* (integration: string, config: LandConfig, gate: string, base: string, laws: LineRun["laws"]) {
+      const asked = Option.match(config.mergeCheck, {
+        onNone: (): LineRun => ({ kind: "gate", command: gate, base, laws }),
+        onSome: (command): LineRun => ({ kind: "merge", command, base, laws }),
+      })
+      const { lines, merge } = yield* landing.lines(integration, asked)
+      const accept = Arr.filter(Option.toArray(Option.fromUndefinedOr(config.accept)), () => lines.every((line) => line.exit === 0))
+      const accepted = yield* Effect.forEach(accept, (command) =>
+        Effect.map(landing.check(integration, "accept", command, { RIFT_LAND_BASE: base }), (ran): RunLine => ({ name: "accept", exit: ran.code, seconds: ran.seconds, units: [], paths: [], log: ran.log })),
+      )
+      return { lines: [...lines, ...accepted], merge }
+    })
+
+    /**
+     * One attempt of a run (run.ts): the units main lacks merged at their handed-back heads onto main as it is now, every
+     * line once on that candidate, then main moved to that same commit. A unit that does not merge, or that a red line
+     * blames, ends the attempt as its fallout, with nothing pushed: the caller asks again with the rest.
+     */
+    const attempt = Effect.fn("RiftTool.attempt")(function* (ask: AttemptAsk) {
+      const source = yield* rifts.source(ask.source)
+      const config = yield* landing.config(source)
+      const gate = yield* Effect.fromOption(Option.fromUndefinedOr(config.gate)).pipe(Effect.mapError(() => new GateMissing({ source })))
+      const directory = yield* sessions.directoryOf(ask.sessionID).pipe(Effect.orElseSucceed(() => source))
+      const integration = yield* claimed(
+        Effect.gen(function* () {
+          const path = yield* keptRift(source, [INTEGRATION, ...Arr.filter([ask.batch], () => ask.apart === true)].join("-"))
+          const by = Option.fromUndefinedOr(busy.get(path))
+          if (Option.isSome(by)) return yield* new LandRefused({ path, reason: `is busy: ${by.value}.` })
+          busy.set(path, `the run of ${ask.batch}`)
+          return path
+        }),
+      )
+      return yield* Effect.gen(function* () {
+        const started = yield* landing.start(integration, config.main)
+        const none: Attempt = { base: started.base, head: started.base, text: "", landed: [], fallen: [], moved: false, lines: [] }
+        const back = (fallen: ReadonlyArray<Fallen>, lines: ReadonlyArray<RunLine> = [], head = started.base): Attempt => ({ ...none, head, fallen, lines: ranLines(lines), text: "nothing was pushed" })
+        const landedOf = (units: ReadonlyArray<RunUnit>) => units.map(({ unit, path, head }) => ({ unit, path, head }))
+        const [holding, waiting] = Arr.partition(
+          yield* Effect.forEach(ask.units, (unit) => Effect.map(landing.holds(integration, unit.head), (held) => ({ unit, held }))),
+          (each) => Result.fromOption(Option.liftPredicate(each.unit, () => each.held), () => each.unit),
+        )
+        // A run that stopped after its push left only its record to write: what main holds is not run again.
+        if (Arr.isReadonlyArrayNonEmpty(holding)) return { ...none, landed: landedOf(holding), pushed: started.base, text: `${config.main} holds it already` } satisfies Attempt
+        const [units, gone] = Arr.partition(yield* Effect.forEach(waiting, (each) => Effect.result(lanedUnit(each, source))), (each) => each)
+        if (Arr.isReadonlyArrayNonEmpty(gone)) return back(gone)
+        for (const unit of units) {
+          const merged = yield* Effect.result(merging(integration, unit, config))
+          // Later units may merge with the rest once this one is out, so the next attempt says so.
+          if (Result.isFailure(merged)) return back([merged.failure])
+        }
+        const changed = yield* Effect.forEach(units, (each) => Effect.map(landing.changed(each.path, config.main), (files) => ({ unit: each.unit, path: each.path, files })))
+        const unready = yield* candidateReady(integration, started.previous, config)
+        const head = yield* landing.headOf(integration)
+        if (Option.isSome(unready)) return back(falloutOf(changed, [unready.value]), [unready.value], head)
+        const { lines, merge } = yield* candidateLines(integration, config, gate, started.base, lawsOf(ask.units))
+        if (lines.some((line) => line.exit !== 0)) return back(falloutOf(changed, lines), lines, head)
+        // Main moves to the very commit the lines were green on: a check that committed is a red line of its own.
+        const after = yield* landing.headOf(integration)
+        if (after !== head) return back(falloutOf(changed, [stepLine("tested head", `a line moved it to ${after}`)]), [...lines, stepLine("tested head", `a line moved it to ${after}`)], head)
+        if (!config.push) {
+          const outcomes = yield* greens(units, config.pushBranches)
+          return { ...none, head, lines: ranLines(lines), landed: landedOf(ask.units), text: outcomes.map((each) => `${each.unit.branch}: ${Option.getOrElse(Option.fromUndefinedOr(each.note), () => "green")}`).join("; ") } satisfies Attempt
+        }
+        const pushed = yield* landing.push(integration, config.main).pipe(Effect.map(Result.succeed), Effect.catch((failure) => Effect.succeed(Result.fail(failure))))
+        if (Result.isFailure(pushed)) {
+          if (pushed.failure.operation === MAIN_MOVED) return { ...none, head, moved: true, text: pushed.failure.message } satisfies Attempt
+          const line = stepLine("push", failureText(pushed.failure))
+          return back(falloutOf(changed, [line]), [...lines, line], head)
+        }
+        const sha = pushed.success.split(" ")[0] ?? ""
+        yield* afterPush(ask.sessionID, source, units, config, started.base, sha)
+        const at = DateTime.formatIso(yield* DateTime.now)
+        yield* landing.record({ head, base: started.base, units: [], merge, at }).pipe(Effect.catch((failure: RiftFailed) => Effect.logWarning("work: the run's land record was not written", failure)))
+        const kept = yield* Effect.forEach(units, (unit) => Effect.map(removeLanded(unit.path, source, directory), (why) => Option.map(Option.fromUndefinedOr(why), (words) => `Kept ${unit.path}: ${words}`)))
+        return { ...none, head, lines: ranLines(lines), pushed: sha, landed: landedOf(ask.units), text: [`${pushed.success} to ${config.main}`, ...kept.flatMap(Option.toArray)].join("\n") } satisfies Attempt
+      }).pipe(Effect.ensuring(Effect.sync(() => busy.delete(integration))))
     })
 
     const onWorkbox = Effect.fn("RiftTool.onWorkbox")(function* (directory: string, input: RiftInput, action: WorkboxCommand["_tag"]) {
@@ -807,7 +877,7 @@ export const layer = Layer.effect(
       }
     })
 
-    return RiftTool.of({ run })
+    return RiftTool.of({ run, attempt })
   }),
 )
 

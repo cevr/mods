@@ -25,7 +25,7 @@ const PIN = "2026-11-04T15:00:00Z"
 /** The project's run `p1` on the world's ledger: two units to move, one waiting. */
 const runs = () => Plugins.runLedger(WORK, { p1: [["alpha", "implement", 1], ["beta", "implement", 1], ["gamma", "waiting", 1]] }, PIN)
 
-const LINE = "idle with units in implement or verify: alpha, beta; start them or name what you wait on."
+const LINE = "idle with units in implement: alpha, beta; start them or name what you wait on."
 const IMPLEMENTOR = { agent: "implementor", step: { run: "repository", unit: "alpha", round: 1 }, description: "alpha", prompt: "Plan alpha now.", background: true }
 /** How long the implementor works: a foreground shell that long. */
 const PLAN = "sleep 20"

@@ -37,10 +37,10 @@ seeded("LOST1: a ready hand-back not on main is named first past the threshold a
     // Fresh: within the threshold, nothing is said.
     const fresh = yield* run.probe(root, ORCHESTRATE, { action: "status" })
     expect(fresh.text).not.toContain("not landed")
-    // Its request seven hours old: named first as awaiting verify, with its lane and what to do.
+    // Its request seven hours old: named first as handed back, with its lane and what to do.
     putDoc(run, "billing", requestName(1), `Head: ${head}\n`, run.world.now() - 7 * HOUR)
     const late = yield* run.probe(root, ORCHESTRATE, { action: "status" })
-    expect(late.text.split("\n").slice(0, 2)).toEqual(["orchestrate: not landed (1, oldest first):", `- awaiting verify 7 h: billing ${head.slice(0, 9)} ${LANE}`])
+    expect(late.text.split("\n").slice(0, 2)).toEqual(["orchestrate: not landed (1, oldest first):", `- handed back 7 h: billing ${head.slice(0, 9)} ${LANE}`])
     expect(late.text).toContain("orchestrate unit-close -run <run> -id <unit> -reason 'superseded by <hash>'")
     // A lane with commits not on main, still two days, no session in it: the lane-first list names it.
     const orphan = { ...MemoryRifts.clean(ORPHAN, "feat/orphan"), head: "0fa0fa0fa" }

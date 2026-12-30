@@ -7,7 +7,11 @@ import { Context, type Effect, type Option, Schema } from "effect"
 import type { HostLoad, LandConfig, Merged, PostLanded, Ran, Started, Unit } from "./land.ts"
 import type { Debts } from "./owed.ts"
 import type { LandRecord, Receipt, Standing } from "./receipt.ts"
+import type { LineRun, RunLine } from "./run.ts"
 import type { Workspace } from "./workspace.ts"
+
+/** The operation of a push that found main moved since the candidate was made: merge again on the new main. */
+export const MAIN_MOVED = "git push: main moved"
 
 /** A Rift or Git command failed; `message` is what it said. */
 export class RiftFailed extends Schema.TaggedError<RiftFailed>()("RiftFailed", {
@@ -110,7 +114,19 @@ export class Landing extends Context.Service<
     readonly postLand: (path: string, command: string, env: Readonly<Record<string, string>>) => Effect.Effect<PostLanded, RiftFailed>
     /** The host's 1-minute load and its cores. */
     readonly hostLoad: Effect.Effect<HostLoad>
-    /** Pushes HEAD to `<main>` on origin when it holds origin's newest `<main>`; answers the pushed commit, `<hash> <subject>`. */
+    /**
+     * Runs a merge queue's lines in `path`: the repository's `command` (its merge check, else its full gate) and each of
+     * `laws` once, whatever is red. The command is given the laws and the file to answer in (scripts/merge-run-lines.ts).
+     * A merge check that leaves no whole answer, or leaves a law out, did not finish: a red line of its own. A gate that
+     * answers nothing is one line by its exit, and each law runs beside it here. `merge`: a merge check's receipt.
+     */
+    readonly lines: (path: string, run: LineRun) => Effect.Effect<{ readonly lines: ReadonlyArray<RunLine>; readonly merge: Option.Option<Receipt> }, RiftFailed>
+    /** Whether the checkout at `path` holds `head` already. */
+    readonly holds: (path: string, head: string) => Effect.Effect<boolean, RiftFailed>
+    /**
+     * Pushes HEAD to `<main>` on origin when it holds origin's newest `<main>`; answers the pushed commit, `<hash>
+     * <subject>`. A `<main>` that moved meanwhile fails with the operation MAIN_MOVED, whenever it is seen.
+     */
     readonly push: (path: string, main: string) => Effect.Effect<string, RiftFailed>
     /** Pushes the Rift at `unit.path`'s branch to the same branch on origin, never forced; answers the pushed commit, `<hash> <subject>`. */
     readonly pushBranch: (unit: Unit) => Effect.Effect<string, RiftFailed>

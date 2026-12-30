@@ -1,12 +1,13 @@
 // The unit machine on the built pair, through the root's orchestrate tool from kernel cells, as a real root calls it,
 // with the dock read from what the server holds (the same family read, rows and units the dock draws:
 // mods/subagents/opencode/view.ts `read`, subagent-row.ts `subagents`, mods/prime/units.ts `unitsOf` and `unitLine`).
-// - verify-dock: u goes implement → verify (changes) → implement → verify (accepted) → land on its own row, its
-//   marker on its stage at each point and no row named for its batch of one; a batch of two units is one row while its
-//   verifier works, named for the batch with `2 units`, its units under it on ctrl+o, each on its own row once it ends.
-// - verify-origin: against a real bare origin, a commit pushed to origin's main before a verify is in the candidate
-//   and the land pushes exactly the batch's Head:; one pushed after the candidate was built makes the land refuse,
-//   naming verify, and origin's main stays.
+// - verify-dock: u goes implement → verify (its batch's gate is red) → implement → verify (green) → landed on its own
+//   row: the dock reads its last agent's stage (implement) until it landed, and no row is named for its batch, since a
+//   run is no agent; the ledger's phase is checked beside it. Its land answers at
+//   once and its run goes on after the turn. Two units land as one batch: one push, each on its own row while it runs.
+// - verify-origin: against a real bare origin, a commit pushed to origin's main before the land is under the batch's
+//   Head: and the land pushes exactly that head; one pushed while its lines run refuses that push, and the same batch
+//   runs again on main as it is now: nothing is overwritten and no unit goes back.
 // - Both: a TUI opened later (and, at verify-dock's end, after a server restart) reads the same stages on the same
 //   unit rows as the one open all along: the late one holds only the newest page of each session's messages, as the
 //   host's client loads on open (`REOPENED_PAGE`), the open one every message since the root began.
@@ -23,11 +24,11 @@ import { shownUnits, textOf, unitColumns, unitLine, unitsOf } from "../../mods/p
 import { read, type Reads, type SessionInfo } from "../../mods/subagents/opencode/view.ts"
 import { dockSteps } from "../../mods/prime/tui/dock-steps.ts"
 import { startLoaded, stepped, subagents } from "../../mods/subagents/subagent-row.ts"
-import { cell, context, followed, keptOf, kernelCall, printed, prompt, quote, session, SIM, until } from "../runner/drive.ts"
+import { cell, context, printed, prompt, quote, session, SIM, until } from "../runner/drive.ts"
 import { age, DAY_MS, exists, linesOf, storeOf } from "./session-retention.ts"
-import { gitEnv, projectOrigin, REPO } from "./project-origin.ts"
+import { gitEnv, projectOrigin, queueAtOnce, REPO } from "./project-origin.ts"
 import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
-import { exec, type Knobs, MISSING_LEDGER_BINARY, type Server, SIM_OPUS } from "../runner/server.ts"
+import { exec, type Knobs, MISSING_LEDGER_BINARY, type Server } from "../runner/server.ts"
 import { firePass, gate, publishIndex, TRIGGERED } from "../runner/kit.ts"
 import type { ChildProcessSpawner } from "effect/process"
 
@@ -105,9 +106,8 @@ const call = (m: Machine, tool: string, input: Schema.Json) =>
 
 const orch = (m: Machine, input: Schema.Json) => call(m, "orchestrate", input)
 
-/** Sets the project's land checks (a workspace's focused gate and the merge check) to `command`. */
-const holdChecks = (m: Machine, command: string) =>
-  Effect.forEach(["rift.focus", "rift.mergeCheck"], (key) => m.git(m.server.project, ["config", key, command]), { discard: true })
+/** Sets the project's one land check, its gate, to `command`. */
+const gateIs = (m: Machine, command: string) => m.git(m.server.project, ["config", "rift.gate", command])
 
 /** Origin's main, as the bare origin holds it. */
 const originMain = (m: Machine) => m.git(m.origin, ["rev-parse", "refs/heads/main"])
@@ -121,9 +121,12 @@ const logOf = (m: Machine, unit: string) =>
       .join("\n"),
   )
 
-/** The run the host's ledger holds `unit` in (the one its lane opened it in); none when the ledger holds no such unit, as with no binary. */
+/**
+ * The run the host's ledger holds `unit` in (the one its lane opened it in): a lane answers before its write is on the
+ * ledger, so it is waited for, at most 10 s. None when the ledger holds no such unit, as with no binary.
+ */
 const runOf = (m: Machine, unit: string) =>
-  Effect.sync(() => Arr.findFirst(ledgerUnits(m.server.ledgerDir, REPO), (row) => row.id === unit).pipe(Option.map((row) => row.run)))
+  until(Effect.sync(() => Arr.findFirst(ledgerUnits(m.server.ledgerDir, REPO), (row) => row.id === unit).pipe(Option.map((row) => row.run))), Option.isSome, 10_000).pipe(Effect.map(({ value }) => value))
 
 /** A unit's document put in the run the ledger holds it in, as its role puts it; nothing when the ledger holds no run of it. */
 const unitDocPut = (m: Machine, unit: string, name: string, body: string) =>
@@ -195,7 +198,7 @@ const commitRound = (m: Machine, unit: string, path: string, round: number) =>
     yield* m.git(path, ["add", "-A"])
     yield* m.git(path, ["commit", "-qm", `feat: ${unit} r${round}`])
     const head = yield* m.git(path, ["rev-parse", "HEAD"])
-    yield* unitDocPut(m, unit, requestName(round), `Head: ${head}\n`)
+    yield* unitDocPut(m, unit, requestName(round), `Head: ${head}\nLaw: test -f ${unit}-r${round}.txt\n`)
     return head
   })
 
@@ -208,34 +211,26 @@ const implementHeld = (m: Machine, unit: string, path: string, round: number) =>
     return { head, tag, child }
   })
 
-/** The batch a verify answer opened on the ledger: its run, its name, and its brief's Base: and Head: lines. */
-const batchOf = (m: Machine, said: string) =>
+/** The batch a land's answer names, in the run its units are in. */
+const batchOf = (said: string) =>
+  Option.match(Option.fromNullishOr(/\bbatch-\d+\b/.exec(said)?.[0]), {
+    onNone: () => Effect.fail(new ScenarioFailed({ step: "land", reason: `no batch in the land's answer: ${said.slice(0, 1500)}` })),
+    onSome: (name) => Effect.succeed({ run: REPOSITORY_RUN, name }),
+  })
+type Named = { readonly run: string; readonly name: string }
+
+/** The batch once its run is recorded (at most 120 s): its verdict's record, and its brief's Base: and Head: lines with the units it lists. */
+const recordedBatch = (m: Machine, batch: Named) =>
   Effect.gen(function* () {
-    const found = Option.fromNullishOr(/Batch opened on the ledger: run (\S+), batch (\S+)\./.exec(said))
-    if (Option.isNone(found)) return yield* new ScenarioFailed({ step: "verify", reason: `no batch opened in the verify answer: ${said.slice(0, 1500)}` })
-    const run = found.value[1] ?? ""
-    const name = found.value[2] ?? ""
-    const text = yield* docGet(m, run, name)
+    const findings = yield* until(docGet(m, batch.run, batchFindingsName(batch.name)), (text) => text.startsWith("Verdict: "), 120_000)
+    const text = yield* docGet(m, batch.run, batch.name)
     return {
-      run,
-      name,
+      ...batch,
+      findings: findings.value,
       base: /^Base: ([0-9a-f]{40})$/m.exec(text)?.[1] ?? "",
       head: /^Head: ([0-9a-f]{40})$/m.exec(text)?.[1] ?? "",
-      /** Each unit it lists, with the lane head it verifies. */
       units: batchUnitsOf(text),
     }
-  })
-
-/** The verifier of `batch`, started held with its findings put on the ledger: the scenario takes its frame, then releases it. */
-const verifyHeld = (m: Machine, batch: { readonly run: string; readonly name: string; readonly head: string }, units: ReadonlyArray<{ readonly unit: string; readonly round: number }>, verdict: string) =>
-  Effect.gen(function* () {
-    const findings = batchFindingsName(batch.name)
-    const line = `verifier ${batch.name} r1: ${verdict} ${findings}`
-    const table = units.map((each) => `| ${each.unit} | r${each.round} | ${verdict} |`).join("\n")
-    yield* docPut(m, batch.run, Option.none(), findings, `${line}\n\n| Unit | Round | Verdict |\n| --- | --- | --- |\n${table}\n`)
-    const tag = `${batch.name}-v`
-    const child = yield* startHeld(m, "verifier", `anthropic/${SIM_OPUS}`, { run: batch.run, unit: batch.name, round: 1 }, `verify ${batch.name}`, releaseFile(m, tag), `${line}\nverify: say Head: ${batch.head}`)
-    return { tag, child }
   })
 
 /** The dock as the TUI draws it from what the server holds for the root's family: every unit's row, the live ones and all. */
@@ -290,8 +285,8 @@ const dockUnitsOf = (m: Machine, children: ReadonlyArray<string>): Effect.Effect
 
 /**
  * The ledger after u landed (law (i)): the scratch store, read through the binary's own `query` as any reader does,
- * holds u landed at the head its accepted batch verified, its two verify receipts (changes, then accepted), and the
- * root's four sessions on it with their roles, rounds and verdicts.
+ * holds u landed at the head its green batch ran on, its two verify receipts (red, then green), and the root's two
+ * sessions on it, its implementor's: no agent decides a batch.
  */
 const ledgerLanded = (m: Machine, unitHead: string, pushed: string) =>
   Effect.gen(function* () {
@@ -300,12 +295,11 @@ const ledgerLanded = (m: Machine, unitHead: string, pushed: string) =>
     const seen = yield* until(read, (units) => units.some((unit) => unit.status === "landed"), 30_000)
     const landedRight = seen.value.some((unit) => unit.status === "landed" && Option.exists(unit.landed, (commit) => headMatches(commit, pushed)) && Option.exists(unit.head, (head) => headMatches(head, unitHead)))
     const receipts = ledgerQuery(dir, "SELECT exit_code FROM receipts WHERE unit_id = 'u' ORDER BY seq_order").rows.flatMap((row) => Option.toArray(numberAt(row, 0)))
-    // A verifier's session names its batch as its unit: read as `batch`, the batch's name changing every run.
     const sessions = ledgerSessions(dir)
       .filter((row) => Option.contains(row.parent, m.root) && Option.isSome(row.role))
-      .map((row) => [row.role, row.unit, row.round, row.verdict].map((field) => Option.getOrElse(Option.map(field, String), () => "-")).join(" ").replace(/ batch-\S+/, " batch"))
+      .map((row) => [row.role, row.unit, row.round, row.verdict].map((field) => Option.getOrElse(Option.map(field, String), () => "-")).join(" "))
     const units = seen.value.map((each) => `${each.run}/${each.id} ${each.status} phase ${each.phase} r${each.round} head ${Option.getOrElse(each.head, () => "-")} landed ${Option.getOrElse(each.landed, () => "-")}`)
-    const sessionsRight = sessions.join(" / ") === ["implementor u 1 ready", "verifier batch 1 changes", "implementor u 2 ready", "verifier batch 1 accepted"].join(" / ")
+    const sessionsRight = sessions.join(" / ") === ["implementor u 1 ready", "implementor u 2 ready"].join(" / ")
     return [
       seen.held && landedRight && receipts.join(",") === "1,0" && sessionsRight,
       `the ledger holds u landed at its verified head (${unitHead.slice(0, 10)}, pushed ${pushed.slice(0, 10)}): units [${units.join(" / ")}]; verify receipts' exits [${receipts.join(",")}]; the root's sessions [${sessions.join(" / ")}]`,
@@ -318,31 +312,20 @@ const TRACKS = { implement: "●──◆──○", verify: "●──●──
 type Stage = keyof typeof TRACKS
 const reads = (row: string, stage: Stage) => row.includes(`${TRACKS[stage]}  ${stage}`)
 const batchRows = (lines: ReadonlyArray<string>) => lines.filter((line) => line.startsWith("batch-"))
-/** The row of `unit` under its batch's row (ctrl+o): its tree line, its name, then its track and stage, nothing after. */
-const underRow = (unit: string) => new RegExp(`^[├└]─ ${unit} +${TRACKS.verify}  verify$`)
-/**
- * Whether `dock` draws the live verifier of `batch` once: its row, the only live one, reads verify and counts `units`,
- * and each unit is under it among all of them, on no row of its own.
- */
-const oneRowOf = (dock: { readonly live: ReadonlyArray<string>; readonly all: ReadonlyArray<string> }, batch: string, units: ReadonlyArray<string>) => {
-  const row = rowOf(dock.live, batch)
-  const listed = units.every((unit) => rowOf(dock.all, unit) === "(no row)" && dock.all.filter((line) => underRow(unit).test(line)).length === 1)
-  return dock.live.length === 1 && batchRows(dock.all).length === 1 && reads(row, "verify") && row.includes(` ${units.length} units `) && listed
-}
 /** Each row's name, track and stage: what a TUI opened later must read as the open one does (its times move on). */
 const stagesOf = (lines: ReadonlyArray<string>) => lines.map((line) => line.split(/\s+/).slice(0, 3).join(" "))
 
 /**
  * A TUI opened now against the one open all along: the check that both read the same stages on the same rows, every
- * unit's (ctrl+o) and `batches` named for a batch: one while a batch of several is verified, else none. `open` is the
+ * unit's (ctrl+o) and none named for a batch. `open` is the
  * open one's rows when they were read before (a restart).
  */
-const reopenedCheck = (m: Machine, label: string, { open, batches = 0 }: { readonly open?: ReadonlyArray<string>; readonly batches?: number } = {}) =>
+const reopenedCheck = (m: Machine, label: string, { open }: { readonly open?: ReadonlyArray<string> } = {}) =>
   Effect.gen(function* () {
     const was = open ?? (yield* dockOf(m)).all
     const now = (yield* dockOf(m, "reopened")).all
     const same = stagesOf(was).join("\n") === stagesOf(now).join("\n")
-    return [same && batchRows(now).length === batches, `a TUI opened ${label} reads what the open one does: open [${stagesOf(was).join(" / ")}], opened later [${stagesOf(now).join(" / ")}]`] as const
+    return [same && batchRows(now).length === 0, `a TUI opened ${label} reads what the open one does: open [${stagesOf(was).join(" / ")}], opened later [${stagesOf(now).join(" / ")}]`] as const
   })
 
 /** The dock once `unit` reads `stage` on a live row (at most 30 s): the frame, and whether it came. */
@@ -393,62 +376,46 @@ export const verifyDock: Scenario = {
         yield* keep(label, seen.value, lines)
         checks.push([seen.held && batchRows(lines).length === 0, `${label}: ${units.map((unit) => rowOf(lines, unit)).join(" | ")}; rows named for a batch: ${batchRows(lines).length}`])
       })
-    /** The frame once the verifier of `batch`, which covers several `units`, is one row that counts them (`oneRowOf`). */
-    const batchFrame = (label: string, batch: string, units: ReadonlyArray<string>) =>
-      Effect.gen(function* () {
-        const seen = yield* until(dockOf(m), (dock) => oneRowOf(dock, batch, units), 30_000)
-        yield* keep(label, seen.value, seen.value.live)
-        checks.push([seen.held, `${label}: one live row, named for the batch, counts its ${units.length} units, each listed under it: live [${seen.value.live.join(" / ")}], all [${seen.value.all.join(" / ")}]`])
-      })
+    yield* queueAtOnce(m.server)
     const u = yield* lane(m, "u")
-    // Round 1: implement, then verify with a changes verdict.
+    // Round 1: implement, then a land whose gate is red: no unit is on main, and u goes back with the gate's line.
     const i1 = yield* implementHeld(m, "u", u, 1)
     yield* frame("implementor r1 working", ["u"], "implement")
     yield* release(m, i1.tag)
     checks.push([(yield* waitLog(m, "u", /→ verify r1\b/, i1.child)).held, "the implementor's hand-back moves u to verify r1"])
-    const b1 = yield* batchOf(m, yield* orch(m, { action: "verify", units: ["u"] }))
-    const v1 = yield* verifyHeld(m, b1, [{ unit: "u", round: 1 }], "changes")
-    yield* frame(`verifier of ${b1.name} (changes) working`, ["u"], "verify")
-    yield* release(m, v1.tag)
-    checks.push([(yield* waitLog(m, "u", /→ implement r2\b/, v1.child)).held, "changes moves u back to implement r2"])
-    // Round 2: implement, verify, accepted, land.
+    yield* gateIs(m, "exit 3")
+    const first = yield* originMain(m)
+    const b1 = yield* recordedBatch(m, yield* batchOf(yield* orch(m, { action: "land", units: ["u"] })))
+    checks.push([b1.findings.startsWith("Verdict: changes") && b1.findings.includes("| u | r1 | changes | gate |"), `the red gate's line is u's in the batch's record: ${b1.findings.slice(0, 200)}`])
+    checks.push([(yield* until(logOf(m, "u"), (text) => /→ implement r2\b/.test(lastLine(text)), 60_000)).held, "a red run moves u back to implement r2"])
+    checks.push([(yield* originMain(m)) === first, "a red run pushes nothing"])
+    yield* gateIs(m, "true")
+    // Round 2: implement, land.
     const i2 = yield* implementHeld(m, "u", u, 2)
     yield* frame("implementor r2 working", ["u"], "implement")
     yield* release(m, i2.tag)
     checks.push([(yield* waitLog(m, "u", /→ verify r2\b/, i2.child)).held, "the implementor's r2 hand-back moves u to verify r2"])
-    const b2 = yield* batchOf(m, yield* orch(m, { action: "verify", units: ["u"] }))
-    const v2 = yield* verifyHeld(m, b2, [{ unit: "u", round: 2 }], "accepted")
-    yield* frame(`verifier of ${b2.name} (accepted) working`, ["u"], "verify")
-    checks.push(yield* reopenedCheck(m, "after a verify"))
-    yield* release(m, v2.tag)
-    yield* until(m.server.get(`/api/session/active`), (text) => !text.includes(v2.child), 30_000)
-    // The land outlasts its cell's hold: its checks wait on a release file the scenario writes only once the cell runs
-    // on, so the land ends later, every run, and the cell's end wakes the root with the land's answer.
-    const landHold = releaseFile(m, "land-u")
-    yield* holdChecks(m, `curl -s ${landHold} > /dev/null`)
-    m.marks.n += 1
-    const mark = `OUT${m.marks.n}`
-    yield* prompt(m.server, m.root, `${kernelCall(printed(mark, `tools.orchestrate(${quote({ action: "land", units: ["u"] })})`))}\nverify: say ${mark}_SAID`)
-    const ranOn = yield* until(context(m.server, m.root), (text) => Option.isSome(keptOf(text, mark)), 60_000)
-    const handle = keptOf(ranOn.value, mark)
-    checks.push([Option.isSome(handle), `the land outlasts its cell's hold: the turn ends and the cell runs on as ${Option.getOrElse(handle, () => "(no handle)")}`])
-    yield* frame("land runs on past its cell's turn (all units)", ["u"], "verify", true)
+    // The dock's stage is an agent's, and no agent works a queued unit: its row stays on implement until it landed.
+    // The run outlasts the call: its gate waits on a release the scenario opens only after the turn ended.
+    yield* gateIs(m, `curl -s ${releaseFile(m, "land-u")} > /dev/null`)
+    const answered = yield* orch(m, { action: "land", units: ["u"] })
+    const named = yield* batchOf(answered)
+    yield* frame(`${named.name} runs on past the land's turn (all units)`, ["u"], "implement", true)
+    checks.push(yield* reopenedCheck(m, "while a batch runs"))
+    checks.push([(yield* originMain(m)) === first, "nothing is on main while the batch's lines run"])
+    checks.push([/→ verify r2\b/.test(lastLine(yield* logOf(m, "u"))), "the ledger holds u in verify r2 while its batch runs"])
     yield* release(m, "land-u")
-    const landed = Option.getOrElse(
-      yield* Option.match(handle, { onNone: () => Effect.succeedNone, onSome: (kept) => followed(m.server, m.root, kept, mark, 120_000) }),
-      () => "ERR no answer",
-    )
-    yield* holdChecks(m, "true")
+    const b2 = yield* recordedBatch(m, named)
+    yield* gateIs(m, "true")
     const pushed = yield* originMain(m)
-    checks.push([!landed.startsWith("ERR"), `the cell's end wakes the root with the land's answer: ${landed.slice(0, 160)}`])
-    checks.push([pushed === b2.head, `land pushes exactly the batch's Head: (origin main ${pushed.slice(0, 10)}, Head: ${b2.head.slice(0, 10)}; ${landed.slice(0, 160)})`])
+    checks.push([b2.head !== "" && pushed === b2.head, `the run pushes exactly the head its lines were green on (origin main ${pushed.slice(0, 10)}, Head: ${b2.head.slice(0, 10)}; the land answered: ${answered.slice(0, 160)})`])
     yield* frame("after the land ends (all units)", ["u"], "landed", true)
     // A landed unit hides from the live dock (only ctrl+o's all-units view shows it).
     const liveAfter = (yield* dockOf(m)).live
     checks.push([rowOf(liveAfter, "u") === "(no row)", `after landing u has no live row (live: ${liveAfter.join(" / ") || "(no rows)"})`])
-    checks.push(yield* reopenedCheck(m, "after a cut land"))
+    checks.push(yield* reopenedCheck(m, "after a land"))
     checks.push(yield* ledgerLanded(m, Option.getOrElse(Option.map(Option.fromUndefinedOr(b2.units.find((each) => each.unit === "u")), (each) => each.head), () => b2.head), pushed))
-    // A batch of two units: one row, the batch's, while its verifier works; once it ended, each unit's own row at verify.
+    // Two units in one call are one batch and one push; each has its own row while it runs.
     const v = yield* lane(m, "v")
     const w = yield* lane(m, "w")
     for (const [unit, path] of [["v", v], ["w", w]] as const) {
@@ -456,13 +423,14 @@ export const verifyDock: Scenario = {
       yield* release(m, held.tag)
       yield* waitLog(m, unit, /→ verify r1\b/, held.child)
     }
-    const pair = yield* batchOf(m, yield* orch(m, { action: "verify", units: ["v", "w"] }))
-    const vp = yield* verifyHeld(m, pair, [{ unit: "v", round: 1 }, { unit: "w", round: 1 }], "accepted")
-    yield* batchFrame(`verifier of ${pair.name} (two units) working`, pair.name, ["v", "w"])
-    checks.push(yield* reopenedCheck(m, "while a batch of two is verified", { batches: 1 }))
-    yield* release(m, vp.tag)
-    yield* until(m.server.get("/api/session/active"), (text) => !text.includes(vp.child), 30_000)
-    yield* frame(`verifier of ${pair.name} ended (all units)`, ["v", "w"], "verify", true)
+    yield* gateIs(m, `curl -s ${releaseFile(m, "land-pair")} > /dev/null`)
+    const pairNamed = yield* batchOf(yield* orch(m, { action: "land" }))
+    yield* frame(`${pairNamed.name} (two units) runs (all units)`, ["v", "w"], "implement", true)
+    yield* release(m, "land-pair")
+    const pair = yield* recordedBatch(m, pairNamed)
+    yield* gateIs(m, "true")
+    checks.push([pair.head !== "" && (yield* originMain(m)) === pair.head && pair.units.map((each) => each.unit).toSorted().join(",") === "v,w", `v and w land as one push of ${pairNamed.name}: Head: ${pair.head.slice(0, 10)}, units ${pair.units.map((each) => each.unit).join(", ")}`])
+    yield* frame("after the pair landed (all units)", ["v", "w"], "landed", true)
     checks.push(yield* reopenedCheck(m, "at the end"))
     // The server restarts, as after an install: a TUI opened then reads what the open one read before it.
     const before = (yield* dockOf(m)).all
@@ -499,7 +467,7 @@ export const verifyOrigin: Scenario = {
         yield* m.git(other, ["push", "-q", "origin", "HEAD:main"])
         return yield* m.git(other, ["rev-parse", "HEAD"])
       })
-    const accept = (unit: string) =>
+    const ready = (unit: string) =>
       Effect.gen(function* () {
         const path = yield* lane(m, unit)
         const held = yield* implementHeld(m, unit, path, 1)
@@ -507,32 +475,31 @@ export const verifyOrigin: Scenario = {
         yield* waitLog(m, unit, /→ verify r1\b/, held.child)
         return path
       })
-    // 3b: a commit on origin's main before the verify is in the candidate, and the land pushes exactly Head:.
-    yield* accept("x")
-    const moved = yield* pushElsewhere("before-verify")
-    yield* step(`origin main moved to ${moved.slice(0, 10)}; verify x`)
-    const bx = yield* batchOf(m, yield* orch(m, { action: "verify", units: ["x"] }))
-    yield* check(bx.base === moved, `verify builds on origin's main as origin holds it (Base: ${bx.base.slice(0, 10)}, origin main ${moved.slice(0, 10)})`)
-    const vx = yield* verifyHeld(m, bx, [{ unit: "x", round: 1 }], "accepted")
-    yield* release(m, vx.tag)
-    yield* until(m.server.get("/api/session/active"), (text) => !text.includes(vx.child), 30_000)
-    yield* step(`batch x: Base ${bx.base.slice(0, 10)} Head ${bx.head.slice(0, 10)}; land x`)
-    const landX = yield* orch(m, { action: "land", units: ["x"] })
+    // 3b: a commit on origin's main before the land is under the candidate, and the land pushes exactly Head:.
+    yield* queueAtOnce(m.server)
+    yield* ready("x")
+    const moved = yield* pushElsewhere("before-land")
+    yield* step(`origin main moved to ${moved.slice(0, 10)}; land x`)
+    const bx = yield* recordedBatch(m, yield* batchOf(yield* orch(m, { action: "land", units: ["x"] })))
+    yield* check(bx.base === moved, `the run builds on origin's main as origin holds it (Base: ${bx.base.slice(0, 10)}, origin main ${moved.slice(0, 10)})`)
     const afterX = yield* originMain(m)
-    const opened = yield* reopenedCheck(m, "after an uncut land")
+    const opened = yield* reopenedCheck(m, "after a land")
     yield* check(opened[0], opened[1])
-    yield* check(afterX === bx.head, `the land fast-forwards origin's main to exactly Head: (origin main ${afterX.slice(0, 10)}, Head: ${bx.head.slice(0, 10)}; ${landX.slice(0, 160)})`)
-    // 3c: origin's main moves after the candidate is built: the land refuses, naming verify, and origin stays.
-    yield* accept("y")
-    const by = yield* batchOf(m, yield* orch(m, { action: "verify", units: ["y"] }))
-    const vy = yield* verifyHeld(m, by, [{ unit: "y", round: 1 }], "accepted")
-    yield* release(m, vy.tag)
-    yield* until(m.server.get("/api/session/active"), (text) => !text.includes(vy.child), 30_000)
-    const later = yield* pushElsewhere("after-verify")
-    yield* step(`batch y: Base ${by.base.slice(0, 10)}; origin main moved to ${later.slice(0, 10)}; land y`)
-    const landY = yield* orch(m, { action: "land", units: ["y"] })
+    yield* check(bx.head !== "" && afterX === bx.head, `the land fast-forwards origin's main to exactly Head: (origin main ${afterX.slice(0, 10)}, Head: ${bx.head.slice(0, 10)})`)
+    // 3c: origin's main moves while the lines run: that push is refused, and the batch runs again on main as it is now.
+    yield* ready("y")
+    // The gate says it runs, then waits on the release.
+    const running = `${m.dir}/land-y.running`
+    yield* gateIs(m, `touch ${running}; curl -s ${releaseFile(m, "land-y")} > /dev/null`)
+    const named = yield* batchOf(yield* orch(m, { action: "land", units: ["y"] }))
+    yield* until(fs.exists(running).pipe(Effect.orElseSucceed(() => false)), (runs) => runs, 60_000)
+    const later = yield* pushElsewhere("during-run")
+    yield* step(`${named.name} runs; origin main moved to ${later.slice(0, 10)}`)
+    yield* release(m, "land-y")
+    const by = yield* recordedBatch(m, named)
+    yield* gateIs(m, "true")
     const afterY = yield* originMain(m)
-    yield* check(landY.startsWith("ERR") && /verify/.test(landY) && afterY === later, `a land after origin's main moved past the candidate's base refuses naming verify, origin main stays ${later.slice(0, 10)} (now ${afterY.slice(0, 10)}; ${landY.slice(0, 200)})`)
+    yield* check(by.findings.startsWith("Verdict: accepted") && by.base === later && by.head !== "" && afterY === by.head, `a run whose main moved under it runs again on the new main and lands there: Base: ${by.base.slice(0, 10)}, moved to ${later.slice(0, 10)}, Head: ${by.head.slice(0, 10)}, origin main ${afterY.slice(0, 10)}`)
     notes.push(`batch x: Base ${bx.base} Head ${bx.head}; batch y: Base ${by.base} Head ${by.head}`)
     return outcomeOf(checks, [...notes, ...m.timings.map((line) => `timing ${line}`)])
   }),

@@ -1,7 +1,7 @@
 // A pushed land by receipts (`rift.mergeCheck`), over the memory services: each Rift's current round
 // receipt is taken, a Rift without one runs its focused gate in the land, the merged tree runs one merge
 // check, nothing runs the full gate, and what the land took and ran is recorded. A red check stops the
-// push; the accept check runs in a Rift of its own, so the next land never waits for it or a post-land step.
+// push; the accept check runs before the push too, and the next land never waits for a post-land step.
 import { describe, expect, test } from "bun:test"
 import { Deferred, Effect, Layer, Match, Option, Predicate } from "effect"
 import * as MemoryDebts from "./debts.ts"
@@ -96,7 +96,7 @@ describe("a land by receipts", () => {
           "The merge check passed in 3s; log: /logs/merge.log",
           "Receipts recorded: /logs/receipts/head-integrate.land.json",
           `To the trash: ${X}, ${Y}.`,
-          "The accept check runs in the background in its own workspace (land-accept) on the batch since base0; it wakes this session only if it fails (a server restart runs it again): no notice means it passed. The next land need not wait for it.",
+          "The accept check (rift.accept) passed on the batch before the push, and no check runs after it.",
         ].join("\n"),
       )
       expect(made.landing.steps).toEqual([
@@ -108,13 +108,11 @@ describe("a land by receipts", () => {
         "merge feat/y",
         "install",
         `merge-check ${INTEGRATE} base0`,
+        `accept ${INTEGRATE} base0`,
         `push ${INTEGRATE}`,
         "record head-integrate",
         `sync ${X}`,
         `sync ${Y}`,
-        `start ${ACCEPT} main`,
-        "install",
-        `accept ${ACCEPT} base0`,
       ])
       expect(made.landing.steps.some((step) => step.startsWith("gate ") || step.startsWith("focus "))).toBe(false)
       const [record] = made.landing.records
@@ -123,7 +121,7 @@ describe("a land by receipts", () => {
         ["feat/y", "held", "bbb222"],
       ])
       expect(Option.map(record!.merge, (receipt) => [receipt.kind, receipt.repo, receipt.checks[0]?.command])).toEqual(Option.some(["merge", INTEGRATE, MERGE_CHECK]))
-      // The accept check passed (its step above): no notice.
+      // The answer said it all: no notice.
       expect(made.woken).toEqual([])
     })
   })
@@ -168,6 +166,7 @@ describe("a land by receipts", () => {
           made.landing.checkHold.accept = Deferred.await(never)
           const answer = yield* answerOf(tool, { action: "land", rifts: ["feat-x", "feat-y"] })
           yield* settle
+          expect(yield* answerOf(tool, { action: "remove", name: "land-accept", force: true })).toBe(`refused: ${ACCEPT} is busy: the accept check of feat/x runs there. Remove it after its wake.`)
           return answer
         }),
       (answer) => {
@@ -246,7 +245,7 @@ describe("a land by receipts", () => {
           "No merge check: the land fast-forwarded to the one workspace's own checked head.",
           "Receipts recorded: /logs/receipts/aaa111.land.json",
           `To the trash: ${X}.`,
-          "No rift.accept is configured, so no check runs after the push.",
+          "No rift.accept is configured, and no check runs after the push.",
         ].join("\n"),
       )
       expect(made.landing.steps.some((step) => step.startsWith("merge-check") || step.startsWith("gate "))).toBe(false)
@@ -255,7 +254,7 @@ describe("a land by receipts", () => {
   })
 
   /** A first land whose background run never ends (`hold`, on the bench), then a second land: its answer within 2 s, if any. */
-  const behind = (made: Bench, hold: (made: Bench, never: Effect.Effect<void>) => void, running: string, check: (removed: string) => void) =>
+  const behind = (made: Bench, hold: (made: Bench, never: Effect.Effect<void>) => void, running: string, check: () => void) =>
     expecting(
       made,
       (tool) =>
@@ -267,21 +266,11 @@ describe("a land by receipts", () => {
           expect(made.landing.steps).toContain(running)
           const second = yield* answerOf(tool, { action: "land", rifts: ["feat-y"] }).pipe(Effect.timeoutOption("2 seconds"))
           expect(Option.map(second, (text) => text.split("\n")[0])).toEqual(Option.some("Landed 1 workspace(s) as one push: abc1234 Merge into main to main (merged feat/y; by their receipts, no full gate)."))
-          return yield* answerOf(tool, { action: "remove", name: "land-accept", force: true })
         }),
       check,
     )
 
-  test("a land while the last land's accept check still runs goes on at once, in the free integration Rift", () => {
-    const made = bench({ postLand: "bun scripts/post-land.ts" })
-    receipted(made, X, "aaa111")
-    receipted(made, Y, "bbb222")
-    return behind(made, (bench, never) => void (bench.landing.checkHold.accept = never), `accept ${ACCEPT} base0`, (removed) => {
-      expect(removed).toBe(`refused: ${ACCEPT} is busy: the accept check of feat/x runs there. Remove it after its wake.`)
-    })
-  })
-
-  test("a land while a post-land step (its deep run) still runs goes on at once", () => {
+  test("a land while a post-land step still runs goes on at once", () => {
     const made = bench({ postLand: "bun scripts/post-land.ts" }, false)
     receipted(made, X, "aaa111")
     receipted(made, Y, "bbb222")
