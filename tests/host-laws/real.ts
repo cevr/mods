@@ -317,7 +317,8 @@ const askIn = (message: string) =>
 const run = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
-  const base = yield* Config.String("SIM_REAL_BASE")
+  // By its real path: a move answers the folder it is in with its symlinks resolved, and macOS's temporary folder is behind one.
+  const base = yield* fs.realPath(yield* Config.String("SIM_REAL_BASE"))
   const fork = yield* Config.String("SIM_REAL_FORK")
   const probePath = yield* Config.String("SIM_REAL_PROBE")
   const checkoutProbe = matchingInput("sim")
