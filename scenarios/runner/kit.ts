@@ -72,7 +72,8 @@ const askedOf = (tag: string) => `asked/${tag}`
  * A release gate: a loopback URL per tag that answers only once the scenario opens that tag. An agent's cell or shell
  * held "until the scenario says so" fetches it (`await fetch(url)`, `curl -s url`): the open is the event that ends
  * the hold, for every holder at once, whether it asked before or after. `asked` ends once a holder asked for the tag:
- * the event that a cell or a shell reached that line. It stops with the scenario.
+ * the event that a cell or a shell reached that line. It stops with the scenario, and answers whoever still waits then
+ * on a tag nobody opened: the listener's stop waits for every request it took, so one unanswered would hold the run.
  */
 export const gate = Effect.gen(function* () {
   const tags = yield* SynchronizedRef.make(new Map<string, Deferred.Deferred<true>>())
@@ -83,15 +84,18 @@ export const gate = Effect.gen(function* () {
         onNone: () => Effect.map(Deferred.make<true>(), (each) => [each, new Map([...held, [tag, each]])] as const),
       }),
     )
+  const ended = yield* Deferred.make<true>()
   const held = Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest
     const tag = request.url.split("/").at(-1) ?? ""
     yield* Deferred.succeed(yield* deferredOf(askedOf(tag)), true)
-    yield* Deferred.await(yield* deferredOf(tag))
-    return HttpServerResponse.text("released")
+    const opened = Effect.as(Deferred.await(yield* deferredOf(tag)), HttpServerResponse.text("released"))
+    return yield* Effect.raceFirst(opened, Effect.as(Deferred.await(ended), HttpServerResponse.text("the scenario ended", { status: 503 })))
   })
   const services = yield* listener.pipe(Effect.mapError((cause) => new ScenarioFailed({ step: "gate", reason: String(cause) })))
   yield* HttpServer.serveEffect(held).pipe(Effect.provideContext(services))
+  // Added last, so it runs first: before the listener stops.
+  yield* Effect.addFinalizer(() => Deferred.succeed(ended, true))
   const port = portOf(Context.get(services, HttpServer.HttpServer))
   return {
     url: (tag: string) => `http://127.0.0.1:${port}/release/${tag}`,

@@ -5,7 +5,7 @@
 import * as BunHttpServer from "@effect/platform-bun/BunHttpServer"
 import * as BunServices from "@effect/platform-bun/BunServices"
 import { Database } from "bun:sqlite"
-import { Context, Deferred, Effect, Fiber, FileSystem, Layer, Option, PubSub, Queue, Ref } from "effect"
+import { Context, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Option, PubSub, Queue, Ref, Scope } from "effect"
 import { test } from "bun:test"
 import { describe, expect, it } from "effect-bun-test"
 import { FetchHttpClient, HttpClient, HttpServer, HttpServerResponse } from "effect/http"
@@ -166,6 +166,21 @@ describe("the release gate and the refusing proxy", () => {
       yield* held.open("t1")
       expect(yield* Fiber.join(early)).toBe("released")
       expect(yield* Effect.flatMap(client.get(held.url("t1")), (response) => response.text)).toBe("released")
+    }).pipe(Effect.scoped),
+    hangGuard("local-fixture"),
+  )
+
+  it.live.layer(live)("stops with its scenario, a holder still waiting on a tag nobody opened", () =>
+    Effect.gen(function* () {
+      const client = yield* HttpClient.HttpClient
+      const scope = yield* Scope.make()
+      const held = yield* gate.pipe(Scope.provide(scope))
+      const holder = yield* Effect.forkChild(Effect.exit(Effect.flatMap(client.get(held.url("never")), (response) => response.text)))
+      yield* held.asked("never")
+      // Forked: a close cannot be interrupted, and one that waits on the holder would never end.
+      const closing = yield* Effect.forkDetach(Scope.close(scope, Exit.void))
+      expect(Option.isSome(yield* Fiber.join(closing).pipe(Effect.timeoutOption("10 seconds")))).toBe(true)
+      yield* Fiber.join(holder)
     }).pipe(Effect.scoped),
     hangGuard("local-fixture"),
   )
