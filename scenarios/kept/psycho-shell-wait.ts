@@ -8,9 +8,11 @@
 // done while four heavy runs went on at once.
 import { Effect, Option, Schema } from "effect"
 import { cell, context, kernelCall, marked, printed, quote, session, SIM, until } from "../runner/drive.ts"
+import { gate } from "../runner/kit.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 import { DEFAULT_KNOBS, PSYCHO_AGENT, type Server } from "../runner/server.ts"
 
+type Gate = Effect.Success<typeof gate>
 const KNOBS = { ...DEFAULT_KNOBS, kernel: "psycho-agent" } as const
 
 /** A handle's state in a few fields, and the ms since `t0` (a global each cell sets). */
@@ -20,7 +22,8 @@ const T0 = "globalThis.t0 = Date.now()"
 const run = (server: Server, id: string, mark: string, body: string) =>
   Effect.map(cell(server, id, `${T0}; ${printed(mark, body)}`, mark, 90_000), (answer) => Option.getOrElse(answer, () => "(none)"))
 
-const CASES: ReadonlyArray<readonly [string, string]> = [
+/** The cases; `hold` is a command that runs until the scenario opens its gate (kit.ts), once BGMS answered. */
+const casesOf = (hold: string): ReadonlyArray<readonly [string, string]> => [
   ["SUMDEF", "(() => { " + SUM + "; return 'ok' })()"],
   ["FGUNDER", "tools.shell({ command: 'sleep 1; echo U' }).then(sum)"],
   ["FGPAST", "tools.shell({ command: 'sleep 6; echo P' }).then((h) => { globalThis.fg = h; return sum(h) })"],
@@ -28,7 +31,7 @@ const CASES: ReadonlyArray<readonly [string, string]> = [
   ["DOTHANDLE", "(async () => { const h = await tools.shell({ command: 'sleep 6; echo H' }).handle; globalThis.dh = h; return JSON.stringify({ keys: Object.keys(h), id: h.id, state: h.state }) })()"],
   ["DOTHANDLEWAIT", "(async () => { const w = await dh.wait(); return JSON.stringify(w && typeof w === 'object' ? { id: w.id, state: w.state, disposition: w.disposition, s: w.value?.state ?? w.state, x: w.value?.exitCode ?? w.exitCode, ms: Date.now() - t0 } : w) })()"],
   ["STARTED", "(async () => { try { const h = await tools.start.shell({ command: 'sleep 6; echo S' }); return 'value ' + JSON.stringify({ id: h.id, state: h.state }) } catch (e) { globalThis.se = e; return 'threw ' + e.name + ': ' + e.message.slice(0, 120) + ' handle=' + (e.handle ? e.handle.id : 'none') } })()"],
-  ["BGMS", "tools.shell({ command: 'sleep 6; echo M', background: true }).then(async (h) => { globalThis.bm = h; return sum(await h.wait(500)) })"],
+  ["BGMS", `tools.shell({ command: '${hold}; echo M', background: true }).then(async (h) => { globalThis.bm = h; return sum(await h.wait(500)) })`],
   ["BGNOARG", "bm.wait().then(sum)"],
   ["REFRESHWAIT", "tools.shell({ command: 'sleep 3; echo R', background: true }).then(async (h) => { await h.refresh(); return sum(await h.wait()) })"],
   ["SAMECELLPAST", "tools.shell({ command: 'sleep 6; echo C', background: true }).then(async (h) => { globalThis.sc = h; return sum(await h.wait()) })"],
@@ -64,10 +67,14 @@ const laws = (out: Record<string, Record<string, string>>, after: Record<string,
   ])
 
 /** The cases on one engine's session, in order. */
-const cases = (server: Server, engine: string, id: string) =>
+const cases = (server: Server, page: Gate, engine: string, id: string) =>
   Effect.gen(function* () {
     const got: Record<string, string> = {}
-    for (const [mark, body] of CASES) got[mark] = yield* run(server, id, engine.slice(0, 1).toUpperCase() + mark, body)
+    for (const [mark, body] of casesOf(`curl -s ${page.url(engine)}`)) {
+      got[mark] = yield* run(server, id, engine.slice(0, 1).toUpperCase() + mark, body)
+      // The wait at its own limit answered while the command runs: only now may it end.
+      if (mark === "BGMS") yield* page.open(engine)
+    }
     return got
   })
 
@@ -79,15 +86,17 @@ export const psychoShellWait: Scenario = {
   run: Effect.gen(function* () {
     const scratch = yield* Scratch
     const server = yield* scratch.server
+    const page = yield* gate
     return yield* Effect.gen(function* () {
       yield* server.restart(KNOBS)
       const ids = { psycho: yield* session(server, SIM, PSYCHO_AGENT), bun: yield* session(server) }
-      // A shell bound before a restart, waited on after it.
-      const bind = "tools.shell({ command: 'sleep 30', background: true }).then((h) => { globalThis.rs = h; return h.state })"
+      // A shell bound before a restart, waited on after it: it runs until the restart ends it, however long the other
+      // engine's cases take.
+      const bind = `tools.shell({ command: 'curl -s ${page.url("bound")}', background: true }).then((h) => { globalThis.rs = h; return h.state })`
       // The engines side by side, each session's cells one after another.
       const each = (engine: "psycho" | "bun", mark: string) =>
         Effect.gen(function* () {
-          const got = yield* cases(server, engine, ids[engine])
+          const got = yield* cases(server, page, engine, ids[engine])
           return { got, bound: yield* run(server, ids[engine], `${mark}RSBIND`, bind) }
         })
       const [p, b] = yield* Effect.all([each("psycho", "P"), each("bun", "B")], { concurrency: 2 })

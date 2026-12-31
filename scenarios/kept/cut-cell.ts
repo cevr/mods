@@ -3,7 +3,7 @@
 // keeps its closures, and a later cell reads the shell's end. A cell on a call that never answers and has no limit of its
 // own (the fixture's `held_call`, whose page no one answers) is given back the same way, and its handle cancels it. The scenario server's wait
 // (KERNEL_WAIT_MS, 4 s) is below the 10 s hold, so the hold here is the cell's whole wait.
-import { Effect, Option } from "effect"
+import { Effect, Fiber, Option } from "effect"
 import { cell, context, keptOf, kernelCall, plain, printed, prompt, quote, session, until } from "../runner/drive.ts"
 import { gate } from "../runner/kit.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
@@ -22,11 +22,14 @@ export const cutCell: Scenario = {
     return yield* Effect.gen(function* () {
       yield* server.restart({ ...DEFAULT_KNOBS, heldCall: true })
       const id = yield* session(server)
-      const command = `echo ${LAST}; sleep 6`
+      const command = `echo ${LAST}; curl -s ${page.url("shell")} > /dev/null`
       // Printed after the await: seen only when the cell went on past the shell.
       const shell = `tools.shell({ command: ${quote(command)}, description: "Held shell" }).then((s) => [s.state, s.id, s.output.includes(${quote(LAST)})].join(" "))`
-      const held = Option.getOrElse(yield* cell(server, id, `const keep = () => "KEPT"; ${printed("HELD", shell)}`, "HELD"), () => "none")
-      const heldBy = Option.getOrElse(keptOf(yield* context(server, id), "HELD"), () => "")
+      const going = yield* Effect.forkChild(cell(server, id, `const keep = () => "KEPT"; ${printed("HELD", shell)}`, "HELD"))
+      // The shell runs until the cell was given back at the hold: only then does the scenario let it end.
+      const heldBy = Option.getOrElse(keptOf((yield* until(context(server, id), (text) => Option.isSome(keptOf(text, "HELD")), 60_000)).value, "HELD"), () => "")
+      yield* page.open("shell")
+      const held = Option.getOrElse(yield* Fiber.join(going), () => "none")
       const shellId = Option.getOrElse(Option.fromNullishOr(/sh_\S+/.exec(held)?.[0]), () => "")
       const end = `tools.shell.handle(${quote(shellId)}).then(async (h) => { for (let i = 0; i < 4 && h.state === "running"; i++) await h.wait(); return [h.state, h.exitCode, keep()].join(" ") })`
       const ended = Option.getOrElse(yield* cell(server, id, printed("ENDED", end), "ENDED"), () => "none")
@@ -43,6 +46,6 @@ export const cutCell: Scenario = {
         [Option.getOrElse(cancelled, () => "").includes('"cancelled":true'), `the handle cancels (${Option.getOrElse(cancelled, () => "no answer").slice(0, 200)})`],
       ])
       // The page answers whatever still asks for it, so its server can close.
-    }).pipe(Effect.ensuring(page.open("hung")), Effect.ensuring(Effect.ignore(server.restart(DEFAULT_KNOBS))))
+    }).pipe(Effect.ensuring(page.open("shell")), Effect.ensuring(page.open("hung")), Effect.ensuring(Effect.ignore(server.restart(DEFAULT_KNOBS))))
   }),
 }

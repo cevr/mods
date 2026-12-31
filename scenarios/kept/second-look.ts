@@ -6,15 +6,14 @@
 // shell's end wakes the session: the first request that carries the answer also carries the shell's end.
 import { Array as Arr, Effect, Option } from "effect"
 import { TURN_ENDS } from "../../mods/kernel/second-look.ts"
-import { kernelCall, prompt, quote, session, until } from "../runner/drive.ts"
+import { context, kernelCall, prompt, quote, session, settled, until } from "../runner/drive.ts"
+import { gate } from "../runner/kit.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 
-/** What the shell prints as it ends, a few seconds after the looks: made by the shell, so the prompt never holds it. */
+/** What the shell prints as it ends, once the scenario lets it: made by the shell, so the prompt never holds it. */
 const ENDED = "LOOK_SHELL_2_ENDED"
-const COMMAND = "sleep 8; echo LOOK_SHELL_$((1+1))_ENDED"
-
-const CELL = [
-  `const h = await tools.shell({ command: ${quote(COMMAND)}, background: true, description: "Slow work" })`,
+const cellOf = (url: string) => [
+  `const h = await tools.shell({ command: ${quote(`curl -s ${url} > /dev/null; echo LOOK_SHELL_$((1+1))_ENDED`)}, background: true, description: "Slow work" })`,
   "await h.refresh()",
   "await h.refresh()",
   // Joined at run time, so only the cell's own output (never its source in the prompt) holds the mark.
@@ -29,7 +28,13 @@ export const secondLook: Scenario = {
   run: Effect.gen(function* () {
     const server = yield* (yield* Scratch).server
     const id = yield* session(server)
-    yield* prompt(server, id, `${kernelCall(CELL)}\nverify: say LOOK_SAID`)
+    const page = yield* gate
+    yield* prompt(server, id, `${kernelCall(cellOf(page.url("shell")))}\nverify: say LOOK_SAID`)
+    // The looks are over and nothing runs in the session while its shell does: a request the turn's end did not stop has
+    // been made by then. Only now does the shell end.
+    yield* until(context(server, id), (text) => text.includes(TURN_ENDS), 60_000)
+    const quiet = yield* settled(server)
+    yield* page.open("shell")
     // The resumed turn's request carries the shell's end; wait for the model's answer after it.
     const resumed = yield* until(server.requests, (bodies) => bodies.some((body) => body.includes(TURN_ENDS) && body.includes(ENDED)), 90_000)
     const bodies = resumed.value
@@ -38,7 +43,7 @@ export const secondLook: Scenario = {
     return outcomeOf([
       [Option.isSome(answered), "the second look answers the terminal words, which the model reads"],
       [!bodies.some((body) => body.includes("LOOK_REACHED")), "the cell stops at the second look"],
-      [between === 0, `no request follows the turn-ending result before the shell ends (${between} did)`],
+      [quiet.held && between === 0, `no request follows the turn-ending result before the shell ends: the session settles while it runs (${between} did)`],
       [resumed.held && Option.exists(answered, (body) => body.includes(ENDED)), "the shell's end resumes the session: the first request after the answer carries the end"],
     ])
   }),

@@ -9,14 +9,15 @@
 // - the parent stops the child and no agy process is left.
 import { Effect, Option } from "effect"
 import { cell, context, onceSettled, plain, printed, quote, session, until } from "../runner/drive.ts"
+import { gate } from "../runner/kit.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 import { agyProcs } from "./agy-held.ts"
 import { reportsOf } from "./handback-once.ts"
 
 const RESULT = "SHELL_DONE_42"
 
-/** The cell the fake agy runs: a background shell that prints RESULT a few seconds after the turn ends. */
-const WAITS = `/* WAIT-ON-SHELL */ (async () => { const h = await tools.shell({ command: "sleep 4; echo ${RESULT}", background: true, description: "the build" }); return "BG " + h.id })()`
+/** The cell the fake agy runs: a background shell that prints RESULT once the scenario opens `url` (kit.ts `gate`), after the turn ended. */
+const waits = (url: string) => `/* WAIT-ON-SHELL */ (async () => { const h = await tools.shell({ command: "curl -s ${url}; echo ${RESULT}", background: true, description: "the build" }); return "BG " + h.id })()`
 
 export const agyWaits: Scenario = {
   name: "agy-waits",
@@ -28,10 +29,14 @@ export const agyWaits: Scenario = {
     const scratch = yield* Scratch
     const server = yield* scratch.server
     const mine = agyProcs(scratch.root)
+    const page = yield* gate
     const parent = yield* session(server)
-    const started = yield* cell(server, parent, printed("START", `tools.subagent({ agent: "agy", description: "waits on its build (lane: ${server.project})", prompt: ${quote(WAITS)} }).then((h) => h.sessionID)`), "START", 60_000)
+    const started = yield* cell(server, parent, printed("START", `tools.subagent({ agent: "agy", description: "waits on its build (lane: ${server.project})", prompt: ${quote(waits(page.url("build")))} }).then((h) => h.sessionID)`), "START", 60_000)
     const child = Option.getOrElse(started, () => "")
     const turns = (logs: string) => logs.split("worker " + child + " ended").length - 1
+    // The turn that started the build ended while it runs: the build ends only now.
+    yield* until(server.logs, (logs) => turns(logs) > 0, 60_000)
+    yield* page.open("build")
     const answered = yield* until(context(server, parent), (text) => reportsOf(text, child) > 0, 120_000)
     const arrived = yield* until(context(server, child), (text) => plain(text).includes('<background-result kind="shell"') && plain(text).includes(RESULT), 30_000)
     const watched = yield* onceSettled(server, context(server, parent), (text) => reportsOf(text, child) === 1)

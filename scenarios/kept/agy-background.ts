@@ -12,6 +12,7 @@
 import { Clock, DateTime, Effect, FileSystem, Option } from "effect"
 import { USAGE_SAMPLE } from "../../mods/acp-agent/memory/usage-sample.ts"
 import { cell, context, onceSettled, plain, printed, quote, session, until } from "../runner/drive.ts"
+import { gate } from "../runner/kit.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 import { DEFAULT_KNOBS } from "../runner/server.ts"
 import { PROVIDER } from "../../mods/pool/antigravity/data.ts"
@@ -29,8 +30,8 @@ const usageAt = (now: number) => USAGE_SAMPLE
   .replaceAll("2026-12-08T17:44:39Z", isoAt(now + 5 * DAY))
   .replaceAll("2026-12-02T01:22:25Z", isoAt(now + 2 * DAY))
 
-/** The cell the fake agy runs: one background shell still running when the turn ends (long enough to fill the width). */
-const SHELLS = `(async () => { const h = await tools.shell({ command: "sleep 15", background: true, description: "background one" }); return "BG " + h.id })()`
+/** The cell the fake agy runs: one background shell that runs until the scenario opens `url` (kit.ts `gate`), once the width is full. */
+const shells = (url: string) => `(async () => { const h = await tools.shell({ command: "curl -s ${url}", background: true, description: "background one" }); return "BG " + h.id })()`
 
 /** Sixteen agy workers that hang, filling the login's width of 16 before the shell's result resumes the child. */
 const HOLDERS = `(async () => { const out = []; for (let i = 1; i <= ${BASE}; i += 1) { const h = await tools.subagent({ agent: "agy", description: "holder " + i + " (lane: /nonexistent/loop-probe-x/holder" + i + ")", prompt: "HANG holder " + i }); out.push([h.sessionID, h.observation?.phase?._tag ?? "none"].join(" ")) } return out.join(" ||| ") })()`
@@ -52,6 +53,7 @@ export const agyBackground: Scenario = {
     const parentDir = server.home + "/.local/state/opencode-agy"
     const bun = process.execPath
     const now0 = yield* Clock.currentTimeMillis
+    const page = yield* gate
     // The pool tracks one cold agy login (width 16, as agy-width.ts sets it up): the child's first turn is paced.
     const wire = Effect.gen(function* () {
       yield* fs.makeDirectory(root + "/bin", { recursive: true })
@@ -73,7 +75,7 @@ export const agyBackground: Scenario = {
       return Effect.map(cell(server, parent, printed(mark, 'tools.pool_push({ action: "status" })'), mark, 60_000), (said) => plain(Option.getOrElse(said, () => "")))
     })
     yield* until(width, (text) => /antigravity · width [1-9]/.test(text), 90_000)
-    const started = yield* cell(server, parent, printed("START", `tools.subagent({ agent: "agy", description: "background shells (lane: ${server.project})", prompt: ${quote(SHELLS)} }).then((h) => h.sessionID)`), "START", 60_000)
+    const started = yield* cell(server, parent, printed("START", `tools.subagent({ agent: "agy", description: "background shells (lane: ${server.project})", prompt: ${quote(shells(page.url("shell")))} }).then((h) => h.sessionID)`), "START", 60_000)
     const child = Option.getOrElse(started, () => "")
     const turns = (logs: string) => logs.split("worker " + child + " ended").length - 1
     // Its turn ends while the shell runs; then sixteen workers fill the login's width (16) before the shell's result.
@@ -82,7 +84,8 @@ export const agyBackground: Scenario = {
     const rows = holders.split(" ||| ").map((row) => row.split(" "))
     const ids = rows.map((row) => row[0] ?? "")
     const full = rows.length === BASE && rows.every((row) => row[1] === "Running")
-    // The shell ends a few seconds later; its result goes to the child and resumes it, with the pool admitting 0.
+    // The width is full: the shell ends now, however long filling it took; its result goes to the child and resumes it, with the pool admitting 0.
+    yield* page.open("shell")
     const arrived = yield* until(context(server, child), (text) => plain(text).includes('<background-result kind="shell"'), 90_000)
     // The result is the worker's to react to: its turn waits on the pool like any start, and the parent hears nothing yet.
     const waiting = yield* until(cell(server, parent, printed("PHASE1", PHASE(child)), "PHASE1", 60_000), (said) => plain(Option.getOrElse(said, () => "")).includes("Held"), 60_000)
