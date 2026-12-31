@@ -406,7 +406,7 @@ export const client = (config: Config) =>
                       turn.withPermits(1),
                       Effect.interruptible,
                       // The client ended first: its callers are told, none is left waiting.
-                      Effect.onExit((exit) => Deferred.done(reply, Exit.hasInterrupts(exit) ? Exit.fail(unavailable("the ledger's client ended")) : exit)),
+                      Effect.onExit((exit) => Deferred.done(reply, Option.match(Option.liftPredicate(exit, Exit.hasInterrupts), { onSome: () => Exit.fail(unavailable("the ledger's client ended")), onNone: () => exit }))),
                       Effect.forkIn(home, { startImmediately: true }),
                     ),
                   )
