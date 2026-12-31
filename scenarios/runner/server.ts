@@ -309,6 +309,9 @@ const overrides = (name: string, places: Places, knobs: Knobs, tree: string, bun
     // The scratch has no Claude login: `anthropic` here is the scripted model (`SIM_OPUS`), placed unpooled.
     // With `goUsage`, `opencode-go` is paced on the fake OpenCode Go endpoint (Server.go), never on opencode.ai.
     // With `chatgptUsage`, `openai` is paced on a scenario's fake ChatGPT endpoint, never on chatgpt.com.
+    // With neither there is no login to read, so no sweep runs: each location's copy would find this host's Antigravity
+    // profile missing a second after it opened, and the second to find it would leave its "needs a sign-in again" notice
+    // on the newest root, which is then no longer quiet (retention-no-origin, 2026-12-31).
     Match.when("pool", () => {
       const paced = [
         ...Option.toArray(Option.map(Option.fromUndefinedOr(knobs.goUsage), (url) => ["opencode-go", url] as const)),
@@ -317,7 +320,7 @@ const overrides = (name: string, places: Places, knobs: Knobs, tree: string, bun
       return {
         providers: {},
         ...Bool.match(paced.length === 0, {
-          onTrue: () => ({}),
+          onTrue: () => ({ sweepMinutes: 0 }),
           onFalse: () => ({ paced: Object.fromEntries(paced.map(([pool]) => [pool, pool])), usageURLs: Object.fromEntries(paced), resets: false }),
         }),
       }
