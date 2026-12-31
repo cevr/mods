@@ -24,6 +24,20 @@ export interface FakeGoAccount {
   monthly: FakeGoMeter
 }
 
+/** A window's meters, or what they say at the time of each read. */
+export type FakeGoWindow = FakeGoAccount | ((now: number) => FakeGoAccount)
+
+/** How far ahead of a read `limitedUntilSet` says its window ends. */
+export const LIMITED_STEP_MS = 10_000
+
+/**
+ * A rolling window rate-limited until the endpoint is set to another: each read is told an end LIMITED_STEP_MS after
+ * itself, so the pool holds to that end, reads again and holds on. A limit of a fixed length would have to outlast
+ * whatever a scenario does while it stands, which the host's load decides; this one ends at the scenario's own event.
+ */
+export const limitedUntilSet = (later: Pick<FakeGoAccount, "weekly" | "monthly">) => (now: number): FakeGoAccount =>
+  ({ rolling: { status: "rate-limited", percent: 100, resetsAt: now + LIMITED_STEP_MS }, ...later })
+
 /** A key the scratch scenarios sign in with: the test's own, naming nothing real. */
 export const SYNTHETIC_KEY = "synthetic-go-key-7f3a"
 
@@ -55,7 +69,7 @@ const modeOf = (mode: FakeGoMode): FakeGoMode => mode
  * (when, never the key) and every answer it read out.
  */
 export const make = () => {
-  const accounts = new Map<string, FakeGoAccount>()
+  const accounts = new Map<string, FakeGoWindow>()
   const reads: Array<number> = []
   const served: Array<ReturnType<typeof answer>> = []
   /** When it refused a read whose key it does not know. */
@@ -69,7 +83,8 @@ export const make = () => {
         unknown.push(now)
         return Option.some(Response.json({ error: { type: "AuthError", message: "invalid key" } }, { status: 401 }))
       },
-      onSome: (account) => {
+      onSome: (window) => {
+        const account = Match.value(window).pipe(Match.when(Match.instanceOf(Function), (at) => at(now)), Match.orElse((fixed) => fixed))
         reads.push(now)
         return Match.value(meter.mode).pipe(
           Match.when("500", () => Option.some(new Response("internal error", { status: 500 }))),

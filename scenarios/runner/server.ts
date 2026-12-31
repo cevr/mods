@@ -11,7 +11,7 @@ import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest, HttpSe
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { chatResponse } from "../../sim/verify-model.ts"
 import { launcherFlags } from "../../mods/update/filestore/launcher.ts"
-import { make as fakeGo, SYNTHETIC_KEY, USAGE_PATH, type FakeGoAccount, type FakeGoMode } from "../../tests/fake-go.ts"
+import { make as fakeGo, SYNTHETIC_KEY, USAGE_PATH, type FakeGoMode, type FakeGoWindow } from "../../tests/fake-go.ts"
 import type { Built } from "./pair.ts"
 import { ScenarioFailed } from "./scenario.ts"
 import { LEDGER_BINARY, ledgerOptions, OLD_LEDGER_BINARY } from "../../tests/ledger.ts"
@@ -157,7 +157,7 @@ export interface Server {
   readonly go: {
     readonly url: string
     /** Sets what the endpoint answers for the synthetic key from now on. */
-    readonly set: (account: FakeGoAccount) => Effect.Effect<void>
+    readonly set: (window: FakeGoWindow) => Effect.Effect<void>
     /** When it answered each read, oldest first. */
     readonly reads: Effect.Effect<ReadonlyArray<number>>
     /** How the endpoint answers the synthetic key from now on: as the docs show, a 500, junk, or never. */
@@ -454,12 +454,13 @@ const failsTurn = (body: string) => body.includes(PROVIDER_FAIL) && !/background
 const KEPT_REQUESTS = 400
 
 /** The scripted model's answer to one chat request; its body is kept, the newest KEPT_REQUESTS of them. A usage read goes to the fake Go endpoint. */
-const model = (served: Ref.Ref<number>, bodies: Ref.Ref<ReadonlyArray<string>>, go: GoSide) =>
+const model = (served: Ref.Ref<number>, bodies: Ref.Ref<ReadonlyArray<string>>, go: GoSide, asked: Effect.Effect<void>) =>
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest
     if (request.url.startsWith(USAGE_PATH)) {
       const authorization = Option.getOrElse(Option.fromUndefinedOr(request.headers["authorization"]), () => "")
-      return HttpServerResponse.fromWeb(yield* go.usage.serve({ path: USAGE_PATH, method: request.method, authorization }, yield* Clock.currentTimeMillis))
+      const answer = yield* go.usage.serve({ path: USAGE_PATH, method: request.method, authorization }, yield* Clock.currentTimeMillis)
+      return HttpServerResponse.fromWeb(yield* Effect.as(asked, answer))
     }
     if (!request.url.endsWith("/chat/completions")) return HttpServerResponse.text("not found", { status: 404 })
     const body = yield* request.text
@@ -487,19 +488,23 @@ export const listener = listenerAt(0)
 
 export const portOf = (server: { readonly address: Parameters<typeof HttpServer.formatAddress>[0] }) => Number(HttpServer.formatAddress(server.address).split(":").at(-1))
 
-/** Starts the scripted model on `port` (a port the run holds) in the caller's scope; answers its port and the request bodies it was sent. */
-export const modelServerOn = (port: number) => Effect.gen(function* () {
+/**
+ * Starts the scripted model on `port` (a port the run holds) in the caller's scope; answers its port and the request
+ * bodies it was sent. Each usage read of the fake Go it answers runs `asked` (the runner's change signal, so a wait on
+ * `go.reads` wakes).
+ */
+export const modelServerOn = (port: number, asked: Effect.Effect<void> = Effect.void) => Effect.gen(function* () {
   const served = yield* Ref.make(0)
   const bodies = yield* Ref.make<ReadonlyArray<string>>([])
   const go: GoSide = { usage: fakeGo(), turns: yield* Ref.make<ReadonlyArray<GoTurn>>([]), refusals: yield* Ref.make<ReadonlyArray<(body: string) => boolean>>([]) }
   const services = yield* listenerAt(port)
-  yield* HttpServer.serveEffect(model(served, bodies, go)).pipe(Effect.provideContext(services))
+  yield* HttpServer.serveEffect(model(served, bodies, go, asked)).pipe(Effect.provideContext(services))
   return {
     port: portOf(Context.get(services, HttpServer.HttpServer)),
     requests: Ref.get(bodies),
     go: {
       url: `http://127.0.0.1:${port}${USAGE_PATH}`,
-      set: (account: FakeGoAccount) => Effect.sync(() => { go.usage.accounts.set(SYNTHETIC_KEY, account) }),
+      set: (window: FakeGoWindow) => Effect.sync(() => { go.usage.accounts.set(SYNTHETIC_KEY, window) }),
       reads: Effect.sync(() => [...go.usage.reads]),
       mode: (mode: FakeGoMode) => Effect.sync(() => { go.usage.meter.mode = mode }),
       unknown: Effect.sync(() => go.usage.unknown.length),
@@ -694,7 +699,7 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
   const modelPort = yield* freePort(ports)
   const proxyPort = yield* freePort(ports)
   const port = yield* freePort(ports)
-  const scripted = yield* modelServerOn(modelPort).pipe(Effect.mapError(failed("model")))
+  const scripted = yield* modelServerOn(modelPort, signal).pipe(Effect.mapError(failed("model")))
   const proxy = yield* refusingProxyOn(proxyPort).pipe(Effect.mapError(failed("proxy")))
   yield* prepare(places, built, modelPort, work)
   const password = Base64.encode(`scratch-${port}-${modelPort}`)

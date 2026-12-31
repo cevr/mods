@@ -6,6 +6,7 @@ import * as BunHttpServer from "@effect/platform-bun/BunHttpServer"
 import * as BunServices from "@effect/platform-bun/BunServices"
 import { Database } from "bun:sqlite"
 import { Context, Deferred, Effect, Fiber, FileSystem, Layer, Option, PubSub, Queue, Ref } from "effect"
+import { test } from "bun:test"
 import { describe, expect, it } from "effect-bun-test"
 import { FetchHttpClient, HttpClient, HttpServer, HttpServerResponse } from "effect/http"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
@@ -13,7 +14,7 @@ import { hangGuard } from "../tests/hang-guard.ts"
 import { until } from "../scenarios/runner/drive.ts"
 import { fileOf, namesIn } from "../scenarios/runner/impact.ts"
 import { isolationClashes } from "../scenarios/runner/isolation.ts"
-import { exitOf, firstSignal, gate, linesSince, worstWait } from "../scenarios/runner/kit.ts"
+import { cpuOf, cpuTimeMs, exitOf, firstSignal, gate, linesSince } from "../scenarios/runner/kit.ts"
 import { ScenarioFailed, Scratch } from "../scenarios/runner/scenario.ts"
 import { DEFAULT_KNOBS, exec, listener, portOf, refusingProxy } from "../scenarios/runner/server.ts"
 import { gitEnv, projectOrigin, REPO } from "../scenarios/kept/project-origin.ts"
@@ -131,27 +132,24 @@ describe("until", () => {
   )
 })
 
-describe("the worst-wait probe", () => {
-  it.live.layer(live)("asks back to back from a process of its own while the step runs, and says the slowest answer", () =>
+describe("the server's CPU time", () => {
+  test("reads every form ps says, and nothing of a text that is no time", () => {
+    expect(["0:12.34", "102:03.50", "1:02:03", "2-01:00:00", " 0:00.00\n"].map((said) => Option.getOrElse(cpuTimeMs(said), () => -1))).toEqual([12_340, 6_123_500, 3_723_000, 176_400_000, 0])
+    expect(Option.isNone(cpuTimeMs(""))).toBe(true)
+  })
+
+  it.live.layer(live)("is the work a step makes the process do: a loop that computes spends it, one that waits does not", () =>
     Effect.gen(function* () {
-      // A server whose fifth answer is the step's end: the step waits on that event, not on time.
-      const asked = yield* Ref.make(0)
-      const fifth = yield* Deferred.make<true>()
-      const services = yield* listener
-      yield* HttpServer.serveEffect(
-        Effect.gen(function* () {
-          const n = yield* Ref.updateAndGet(asked, (count) => count + 1)
-          if (n === 5) yield* Deferred.succeed(fifth, true)
-          return HttpServerResponse.text("ok")
-        }),
-      ).pipe(Effect.provideContext(services))
-      const port = portOf(Context.get(services, HttpServer.HttpServer))
-      const server = { ports: { server: port, model: 0, proxy: 0 }, authorization: "Basic none", project: "/nonexistent/loop-probe-x" }
-      const seen = yield* worstWait(server, Deferred.await(fifth))
-      expect(seen.value).toBe(true)
-      // The fifth ends the step; its answer may be cut by the stop: four answered at least.
-      expect(seen.count).toBeGreaterThanOrEqual(4)
-      expect(seen.slowestMs).toBeLessThan(5_000)
+      const server = { pid: Effect.succeed(process.pid) }
+      // Computes until the process itself has spent 300 ms more, by its own account: no clock bounds it.
+      const spent = () => (process.cpuUsage().user + process.cpuUsage().system) / 1000
+      const busy = Effect.sync(() => { const to = spent() + 300; while (spent() < to) Math.sqrt(to) })
+      const computed = yield* cpuOf(server, Effect.as(busy, "done"))
+      expect(computed.value).toBe("done")
+      expect(computed.cpuMs).toBeGreaterThanOrEqual(280)
+      // A step that only waits on another process's work: most of a second passes, the CPU is that process's.
+      const waited = yield* cpuOf(server, exec("other", process.execPath, ["-e", "const f = process.cpuUsage(); while (process.cpuUsage(f).user < 800_000) Math.sqrt(2)"], { cwd: "/", env: {} }))
+      expect(waited.cpuMs).toBeLessThan(500)
     }).pipe(Effect.scoped),
     hangGuard("local-fixture"),
   )
@@ -163,6 +161,8 @@ describe("the release gate and the refusing proxy", () => {
       const client = yield* HttpClient.HttpClient
       const held = yield* gate
       const early = yield* Effect.forkChild(Effect.flatMap(client.get(held.url("t1")), (response) => response.text))
+      yield* held.asked("t1")
+      expect(early.pollUnsafe()).toBeUndefined()
       yield* held.open("t1")
       expect(yield* Fiber.join(early)).toBe("released")
       expect(yield* Effect.flatMap(client.get(held.url("t1")), (response) => response.text)).toBe("released")

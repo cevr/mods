@@ -4,15 +4,17 @@
 // - the pair and its delivery: `cachedPair` (pair.ts) makes the candidate's tree the way the update makes one and takes
 //   the fork's build from the host's cache;
 // - `stopAs`: a stop of a kind (clean, TERM, INT, KILL, past its deadline), timed by the server's own exit;
+// - `termStop`: a SIGTERM to the server alone, judged by the server's own words on its shutdown deadline;
 // - `ledgerFault`: the ledger's store unreadable or read-only (the binary missing or too old are the `ledger` knobs);
 // - `secondServer`: another server on the same ledger store (its own home, project and ports);
 // - `age` (session-retention.ts): a session tree made old in the stopped server's store;
-// - `worstWait`: the event loop's worst wait while an effect runs, by a cheap request sent back to back;
+// - `gate`: what an agent's cell or shell waits on until the scenario opens it, and the event that one asked;
+// - `cpuOf`: the CPU time the server's process spends while an effect runs;
 // - the refusing provider proxy: every start has one (`Server.proxied`; the runner fails a scenario that sent any);
 // - `linesSince` / `countLines`: the server's log lines matching a pattern, past an offset;
 // - `pageStore`: a ledger store query read page by page;
 // - `exitOf`: processes the scenario did not start, awaited to their exit by the OS's own exit event.
-import { Clock, Context, Deferred, Duration, Effect, FileSystem, Match, Option, Path, Ref, Schema, Stream, SynchronizedRef } from "effect"
+import { Clock, Context, Deferred, Duration, Effect, FileSystem, Match, Option, Ref, Schema, SynchronizedRef } from "effect"
 import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import type { QueryAnswer } from "../../mods/orchestrate/ledger-store.ts"
@@ -63,10 +65,14 @@ const reasonOf = (cause: unknown) => Option.match(Option.liftPredicate(cause, (e
 const PASS_TRIGGER = "dotfiles-opencode.memory.retention"
 const INDEX_TRIGGER = "dotfiles-opencode.orchestrate.index-trigger"
 
+/** The name a gate keeps "a holder asked for `tag`" under: no tag a url ends in holds a slash. */
+const askedOf = (tag: string) => `asked/${tag}`
+
 /**
  * A release gate: a loopback URL per tag that answers only once the scenario opens that tag. An agent's cell or shell
  * held "until the scenario says so" fetches it (`await fetch(url)`, `curl -s url`): the open is the event that ends
- * the hold, for every holder at once, whether it asked before or after. It stops with the scenario.
+ * the hold, for every holder at once, whether it asked before or after. `asked` ends once a holder asked for the tag:
+ * the event that a cell or a shell reached that line. It stops with the scenario.
  */
 export const gate = Effect.gen(function* () {
   const tags = yield* SynchronizedRef.make(new Map<string, Deferred.Deferred<true>>())
@@ -79,7 +85,9 @@ export const gate = Effect.gen(function* () {
     )
   const held = Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest
-    yield* Deferred.await(yield* deferredOf(request.url.split("/").at(-1) ?? ""))
+    const tag = request.url.split("/").at(-1) ?? ""
+    yield* Deferred.succeed(yield* deferredOf(askedOf(tag)), true)
+    yield* Deferred.await(yield* deferredOf(tag))
     return HttpServerResponse.text("released")
   })
   const services = yield* listener.pipe(Effect.mapError((cause) => new ScenarioFailed({ step: "gate", reason: String(cause) })))
@@ -88,6 +96,7 @@ export const gate = Effect.gen(function* () {
   return {
     url: (tag: string) => `http://127.0.0.1:${port}/release/${tag}`,
     open: (tag: string) => Effect.flatMap(deferredOf(tag), (each) => Deferred.succeed(each, true)).pipe(Effect.asVoid),
+    asked: (tag: string) => Effect.flatMap(deferredOf(askedOf(tag)), Deferred.await).pipe(Effect.asVoid),
   }
 })
 
@@ -125,6 +134,24 @@ export const stopAs = (server: Server, kind: StopKind, deadlineMs = 10_000) =>
     return { signal, ms: (yield* Clock.currentTimeMillis) - from, killed } satisfies Stopped
   })
 
+/**
+ * SIGTERM to the server alone, as a service stop sends it, to its own exit. The server judges its deadline (10 s) itself
+ * and says so in its log: `began` is its "shutdown started", `inTime` that it exited without "shutdown deadline
+ * exceeded". `ms` is for the evidence, never a law: the host's load is in it.
+ */
+export const termStop = (server: Server) =>
+  Effect.gen(function* () {
+    const said = (words: string) => Effect.map(server.logs, (logs) => logs.split(`message="${words}"`).length - 1)
+    const begunBefore = yield* said("shutdown started")
+    const lateBefore = yield* said("shutdown deadline exceeded")
+    const from = yield* Clock.currentTimeMillis
+    const exited = yield* server.kill("TERM").pipe(Effect.as(true), Effect.orElseSucceed(() => false))
+    const ms = (yield* Clock.currentTimeMillis) - from
+    const began = (yield* said("shutdown started")) > begunBefore
+    const inTime = exited && (yield* said("shutdown deadline exceeded")) === lateBefore
+    return { began, inTime, ms }
+  })
+
 const signal_ = (pid: number, signal: string) =>
   Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
@@ -155,39 +182,28 @@ export const secondServer = Effect.gen(function* () {
   return yield* scratch.another(first.ledgerDir)
 })
 
-const ProbeAnswer = Schema.fromJsonString(Schema.Struct({ slowestMs: Schema.Number, count: Schema.Number }))
+/** A process's CPU time as `ps -o time=` says it (`[[dd-]hh:]mm:ss[.cc]`), in ms; none of a text that is no time. */
+export const cpuTimeMs = (said: string): Option.Option<number> =>
+  Option.map(Option.fromNullishOr(/^(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+(?:\.\d+)?)$/.exec(said.trim())), ([, days, hours, minutes, seconds]) =>
+    Math.round((((Number(days ?? 0) * 24 + Number(hours ?? 0)) * 60 + Number(minutes)) * 60 + Number(seconds)) * 1000))
 
 /**
- * The server's worst wait while `during` runs: a cheap request (`route`) sent again the moment the last one answers,
- * never on a timer, from a probe process of its own (./probe.ts), so the runner's event loop, shared by every scenario
- * running at once, is not in what it times; answers `during`'s value, the slowest answer in ms and how many came.
+ * What `during` costs the server: the CPU time its process spends from before it to after it, in ms, with `during`'s
+ * value. A computation that holds the event loop spends CPU all the while; a host that gives the process no time
+ * spends none of it. So a law on the server's own work is judged on this, never on a clock the host's load runs down.
  */
-export const worstWait = <A, E, R>(server: Pick<Server, "ports" | "authorization" | "project">, during: Effect.Effect<A, E, R>, route = "/api/plugin") =>
+export const cpuOf = <A, E, R>(server: Pick<Server, "pid">, during: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
-    const probeFailed = (cause: unknown) => new ScenarioFailed({ step: "probe", reason: String(cause) })
-    const started = Effect.gen(function* () {
-      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-      const path = yield* Path.Path
-      const probe = yield* path.fromFileUrl(new URL("./probe.ts", import.meta.url))
-      return yield* spawner.spawn(
-        ChildProcess.make(process.execPath, [probe], {
-          env: { PROBE_URL: `http://127.0.0.1:${server.ports.server}${route}`, PROBE_AUTH: server.authorization, PROBE_DIRECTORY: server.project },
-          extendEnv: true,
-          stdin: "pipe",
-          forceKillAfter: "2 seconds",
-        }),
-      )
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+    const spent = Effect.gen(function* () {
+      const pid = yield* server.pid
+      const said = yield* spawner.string(ChildProcess.make("/bin/ps", ["-o", "time=", "-p", String(pid)], { forceKillAfter: "2 seconds" })).pipe(Effect.orElseSucceed(() => ""))
+      return yield* Effect.fromOption(cpuTimeMs(said)).pipe(Effect.mapError(() => new ScenarioFailed({ step: "cpu", reason: `ps names no CPU time of the server ${pid}: "${said.trim()}"` })))
     })
-    const handle = yield* started.pipe(Effect.mapError(probeFailed))
+    const from = yield* spent
     const value = yield* during
-    // Its stdin closed: the probe stops asking and prints what it saw.
-    const said = yield* Effect.scoped(Stream.run(Stream.empty, handle.stdin)).pipe(
-      Effect.andThen(handle.stdout.pipe(Stream.decodeText(), Stream.mkString)),
-      Effect.mapError(probeFailed),
-    )
-    const answer = yield* Schema.decodeUnknownEffect(ProbeAnswer)(said.trim()).pipe(Effect.mapError((cause) => new ScenarioFailed({ step: "probe", reason: `${String(cause)}: ${said.slice(0, 200)}` })))
-    return { value, slowestMs: answer.slowestMs, count: answer.count }
-  }).pipe(Effect.scoped)
+    return { value, cpuMs: (yield* spent) - from }
+  })
 
 /** The log lines past `offset` (a length of `server.logs` read earlier) matching `pattern`. */
 export const linesSince = (logs: string, offset: number, pattern: RegExp): ReadonlyArray<string> => logs.slice(offset).split("\n").filter((line) => pattern.test(line))
