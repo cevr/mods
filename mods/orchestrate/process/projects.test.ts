@@ -5,7 +5,7 @@
 import { describe, expect, test } from "bun:test"
 import { env, file, spawnSync } from "bun"
 import * as BunServices from "@effect/platform-bun/BunServices"
-import { Context, Effect, Exit, FileSystem, Layer, Option, Schema, Scope } from "effect"
+import { Context, Effect, Exit, Fiber, FileSystem, Layer, Option, Schema, Scope } from "effect"
 import { platformTest } from "../../../sim-tui/effect-test.ts"
 import { hangGuard } from "../../../tests/hang-guard.ts"
 import { checkoutAt, LEDGER_BINARY, ledgerKnowsProjects, ledgerProject, projectRemote } from "../../../tests/ledger.ts"
@@ -16,6 +16,7 @@ import * as ProcessLedgerStore from "./ledger-store.ts"
 const real = ledgerKnowsProjects(LEDGER_BINARY)
 const OLD = Option.getOrElse(Option.fromUndefinedOr(env.ORCHESTRATE_OLD_BIN), () => "/nonexistent/loop-probe-x/orchestrate-v9")
 const MISSING = "/nonexistent/loop-probe-x/orchestrate"
+const quote = Schema.encodeSync(Schema.fromJsonString(Schema.String))
 const decodeAnswer = Schema.decodeUnknownOption(Schema.fromJsonString(Ledger.QueryAnswer))
 
 /** A scratch dir with a store, projects alpha and beta registered on it, and checkouts: two of alpha (a base and a work lane of it), one of beta, and a folder that is no checkout. */
@@ -137,6 +138,100 @@ describe.skipIf(!real)("one ledger, every project apart", () => {
       yield* written(beta, ended("ses_b"))
       expect(yield* rowsOf(alpha)).toEqual(ends.map((outcome, n) => [`ses_a_${n}`, "alpha", outcome]))
       expect(yield* rowsOf(beta)).toEqual(ends.map((outcome, n) => [`ses_b_${n}`, "beta", outcome]))
+      yield* Scope.close(scope, Exit.void)
+    }),
+    hangGuard("local-pair"),
+  )
+})
+
+describe.skipIf(!real)("a checkout in no project, read by many at once", () => {
+  /**
+   * The host with a proxy before the binary: it writes each `project-resolve` of `plain` to `asked`, and keeps back
+   * their answers after the first until a read naming `release` passes. So a resolve stays unanswered while callers come.
+   */
+  const slow = Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const at = yield* host
+    const proxy = `${at.dir}/slow-resolve.ts`
+    const asked = `${at.dir}/asked`
+    yield* fs.writeFileString(asked, "")
+    yield* fs.writeFileString(
+      proxy,
+      [
+        "#!/usr/bin/env bun",
+        'import { spawn } from "node:child_process"',
+        'import { appendFileSync } from "node:fs"',
+        'import { createInterface } from "node:readline"',
+        `const child = spawn(${quote(LEDGER_BINARY)}, process.argv.slice(2), { stdio: ["pipe", "pipe", "inherit"] })`,
+        "const later = new Set()",
+        "const kept = []",
+        "let resolves = 0",
+        "let released = false",
+        "const answer = (line) => process.stdout.write(line + \"\\n\")",
+        "createInterface({ input: process.stdin })",
+        '  .on("line", (line) => {',
+        `    if (line.includes("project-resolve") && line.includes(${quote(at.plain)})) {`,
+        `      appendFileSync(${quote(asked)}, "resolve\\n")`,
+        "      resolves += 1",
+        "      if (resolves > 1) later.add(JSON.parse(line).id)",
+        "    }",
+        '    if (line.includes("ses_release")) {',
+        "      released = true",
+        "      kept.splice(0).forEach(answer)",
+        "    }",
+        '    child.stdin.write(line + "\\n")',
+        "  })",
+        '  .on("close", () => child.stdin.end())',
+        'createInterface({ input: child.stdout }).on("line", (line) => {',
+        "  if (!released && later.has(JSON.parse(line).id)) kept.push(line)",
+        "  else answer(line)",
+        "})",
+        'child.on("exit", (code) => process.exit(code ?? 0))',
+        "",
+      ].join("\n"),
+    )
+    yield* fs.chmod(proxy, 0o755)
+    return { ...at, proxy, resolves: Effect.map(fs.readFileString(asked), (text) => text.split("\n").length - 1) }
+  })
+
+  platformTest(
+    "asks the binary once for all who wait: callers that came and went leave no call behind",
+    Effect.gen(function* () {
+      const at = yield* slow
+      const scope = yield* Scope.make()
+      const plain = yield* ledgerAt(scope, at.proxy, at.store, at.plain)
+      const alpha = yield* ledgerAt(scope, at.proxy, at.store, at.alpha)
+      const read = Effect.map(Effect.flip(plain.sessions(Ledger.sessionsWhere({}))), (down) => down.noProject)
+      const many = Array.from({ length: 100 }, (_, n) => n)
+      expect(yield* read).toBe(true)
+      // Each asks and goes, as a request its client dropped does, while the binary's answer is kept back.
+      yield* Effect.forEach(many, () => Effect.flatMap(Effect.forkChild(read, { startImmediately: true }), Fiber.interrupt), { discard: true })
+      const waiting = yield* Effect.forEach(many, () => Effect.forkChild(read, { startImmediately: true }))
+      yield* alpha.sessions(Ledger.sessionsWhere({ id: "ses_release" }))
+      const told = yield* Effect.forEach(waiting, Fiber.join)
+      // The first read's, the one under way as the callers came, and the one they all share.
+      expect([told.every((none) => none === true), (yield* at.resolves) <= 3]).toEqual([true, true])
+      yield* Scope.close(scope, Exit.void)
+    }),
+    hangGuard("local-pair"),
+  )
+
+  platformTest(
+    "a caller that comes while an answer is under way gets a later one: an origin set just before it is found",
+    Effect.gen(function* () {
+      const at = yield* slow
+      const scope = yield* Scope.make()
+      const plain = yield* ledgerAt(scope, at.proxy, at.store, at.plain)
+      const alpha = yield* ledgerAt(scope, at.proxy, at.store, at.alpha)
+      yield* Effect.flip(plain.sessions(Ledger.sessionsWhere({})))
+      const before = yield* Effect.forkChild(Effect.exit(plain.sessions(Ledger.sessionsWhere({}))), { startImmediately: true })
+      // The binary answers in order: with this answered, it answered the resolve above, whose answer is kept back.
+      yield* alpha.sessions(Ledger.sessionsWhere({}))
+      checkoutAt(at.plain, projectRemote("beta"))
+      const after = yield* Effect.forkChild(rowsOf(plain), { startImmediately: true })
+      yield* alpha.sessions(Ledger.sessionsWhere({ id: "ses_release" }))
+      expect(yield* Fiber.join(after)).toEqual([])
+      yield* Fiber.join(before)
       yield* Scope.close(scope, Exit.void)
     }),
     hangGuard("local-pair"),

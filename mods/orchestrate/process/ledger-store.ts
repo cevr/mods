@@ -350,11 +350,10 @@ export const client = (config: Config) =>
       const keys = yield* Ref.make(new Map<string, string>())
       const homeless = yield* Ref.make(new Map<string, string>())
       /**
-       * The project of the checkout at `cwd`: kept once the binary names it; none while the binary says it is in no
-       * project, asked again on the next call (well under a millisecond), so a project set meanwhile is found at once
-       * and no write after it is lost. The first such answer for a checkout is logged, once.
+       * The binary's answer for the checkout at `cwd`: its project, kept once named; none while it is in no project. The
+       * first such answer for a checkout is logged, once.
        */
-      const projectOf = (cwd: string): Effect.Effect<Option.Option<string>, LedgerUnavailable> =>
+      const resolved = (cwd: string): Effect.Effect<Option.Option<string>, LedgerUnavailable> =>
         Effect.gen(function* () {
           const known = Option.fromUndefinedOr((yield* Ref.get(keys)).get(cwd))
           if (Option.isSome(known)) return known
@@ -376,6 +375,46 @@ export const client = (config: Config) =>
             }),
           )
         })
+      /** Each checkout asked about: its turn (one ask at a time), and the ask that waits for it, which every caller now shares. */
+      const asks = yield* Ref.make(new Map<string, { readonly turn: Semaphore.Semaphore; readonly next: Option.Option<Deferred.Deferred<Option.Option<string>, LedgerUnavailable>> }>())
+      /**
+       * The project of the checkout at `cwd`, none while it is in no project: that answer is not kept, so a project set
+       * meanwhile is found by the next call and no write after it is lost. Each ask costs the binary a `git` of its own
+       * (tens of milliseconds) and it answers one call at a time, so a call each would queue until the last waited out
+       * `callMs` and put the whole ledger down. So callers share: all who come while one ask is under way wait on the one
+       * after it (never on that one, which may have looked before they came), at most two for a checkout however many
+       * call. An ask runs in the client's own scope: a caller that goes neither ends it for the others nor leaves its own.
+       */
+      const projectOf = (cwd: string): Effect.Effect<Option.Option<string>, LedgerUnavailable> =>
+        Effect.flatMap(Ref.get(keys), (map) =>
+          Option.match(Option.fromUndefinedOr(map.get(cwd)), {
+            onSome: (key) => Effect.succeedSome(key),
+            onNone: () =>
+              Effect.uninterruptible(
+                Effect.gen(function* () {
+                  const reply = Deferred.makeUnsafe<Option.Option<string>, LedgerUnavailable>()
+                  const shared = yield* Ref.modify(asks, (all) => {
+                    const known = Option.fromUndefinedOr(all.get(cwd))
+                    const waits = Option.flatMap(known, (each) => each.next)
+                    if (Option.isSome(waits)) return [{ reply: waits.value, start: Option.none<Semaphore.Semaphore>() }, all] as const
+                    const turn = Option.match(known, { onNone: () => Semaphore.makeUnsafe(1), onSome: (each) => each.turn })
+                    return [{ reply, start: Option.some(turn) }, new Map(all).set(cwd, { turn, next: Option.some(reply) })] as const
+                  })
+                  yield* Effect.forEach(Option.toArray(shared.start), (turn) =>
+                    Ref.update(asks, (all) => new Map(all).set(cwd, { turn, next: Option.none() })).pipe(
+                      Effect.andThen(resolved(cwd)),
+                      turn.withPermits(1),
+                      Effect.interruptible,
+                      // The client ended first: its callers are told, none is left waiting.
+                      Effect.onExit((exit) => Deferred.done(reply, Exit.hasInterrupts(exit) ? Exit.fail(unavailable("the ledger's client ended")) : exit)),
+                      Effect.forkIn(home, { startImmediately: true }),
+                    ),
+                  )
+                  return shared.reply
+                }),
+              ).pipe(Effect.flatMap(Deferred.await)),
+          }),
+        )
       /** Why the checkout at `cwd` has no project, as a read answers it. */
       const noProject = (cwd: string) =>
         Effect.flatMap(Ref.get(homeless), (map) => Effect.fail(new LedgerUnavailable({ reason: Option.getOrElse(Option.fromUndefinedOr(map.get(cwd)), () => "it is in no known project"), noProject: true })))
