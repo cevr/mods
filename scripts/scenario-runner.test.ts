@@ -15,7 +15,7 @@ import { hangGuard } from "../tests/hang-guard.ts"
 import { pick } from "../scenarios/runner/scenario.ts"
 import { FAKE_SET, STRAY } from "../scenarios/runner/fake-set.ts"
 import { table } from "./leaks.ts"
-import { causeChain, freshSocket, placesOf, startServer } from "../scenarios/runner/server.ts"
+import { causeChain, freshSocket, onlyAnswers, placesOf, startServer } from "../scenarios/runner/server.ts"
 
 /** The fake set's entry. */
 const fixture = Effect.gen(function* () {
@@ -141,6 +141,17 @@ describe("the kept-scenario runner", () => {
     }),
     hangGuard("local-fixture"),
   )
+
+  // A wait reads again on each sign, and the server logs each read it answers: that line taken as a sign woke the next
+  // read, about a thousand in one short wait (ledger-children, 2026-12-31).
+  it.effect("output that says only that requests were answered is no sign; any other line is", () => Effect.sync(() => {
+    const at = "timestamp=2026-12-31T06:59:03.544Z level=INFO run=374ac92d message="
+    const answered = `${at}"Sent HTTP response" http.span=1 role=server http.method=POST http.url=/api/rpc/x/y http.status=400\n`
+    expect(onlyAnswers(answered + answered)).toBe(true)
+    expect(onlyAnswers(`${answered}${at}"location services booted" role=server\n`)).toBe(false)
+    expect(onlyAnswers("server listening on http://127.0.0.1:1\n")).toBe(false)
+    expect(onlyAnswers("")).toBe(false)
+  }))
 
   // The scratch server closes a kept socket after ~6 s idle, the bound a scenario's wait ends on; a request sent then on
   // the kept socket was reset unanswered (go-meters, 1 in 60). So each runner request takes a socket of its own.

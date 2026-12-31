@@ -197,6 +197,19 @@ export const causeChain = (error: HttpClientError.HttpClientError): string => {
   return walk(Option.flatMap(Option.fromUndefinedOr(error.cause), decodeLink), 0).join(" <- ")
 }
 
+/** The line the server logs for each request it answered. */
+const ANSWERED = /^timestamp=\S+ level=INFO run=\S+ message="Sent HTTP response" /u
+
+/**
+ * Whether `output` (a chunk the server printed) says only that requests were answered: a wait's own read among them.
+ * It is no change to read again on; taken as one, each read woke the next, about a thousand in one short wait, until
+ * the host ran out of local ports.
+ */
+export const onlyAnswers = (output: string): boolean => {
+  const lines = output.split("\n").filter((line) => line !== "")
+  return lines.length > 0 && lines.every((line) => ANSWERED.test(line))
+}
+
 /**
  * `effect`'s fetches each on a socket of their own, never a kept one. The server (node:http in Bun) closes a kept
  * socket once it has idled about 6 s, and a scenario's wait ends on that bound (go-verify's `waitUntil`: its 5 s and
@@ -739,6 +752,7 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
       // Once the server answers, its event stream is a sign too: a plugin that settles sends `plugin.updated`, which no
       // log line or file need follow. Joined once, before the next ask, so no settle falls between the two.
       const joined = yield* Ref.make(false)
+      const last = yield* Ref.make("none (some plugin had not settled)")
       const join = Effect.when(
         Effect.gen(function* () {
           const ask = HttpClientRequest.get(`http://127.0.0.1:${port}/api/event`).pipe(HttpClientRequest.setHeaders({ authorization: auth, "x-opencode-directory": encodeURIComponent(directory), accept: "text/event-stream" }))
@@ -748,13 +762,14 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
         Ref.modify(joined, (was) => [!was, true] as const),
       )
       const settled = request("GET", "/api/plugin", Option.none(), directory).pipe(
+        Effect.tapError((failure) => Ref.set(last, failure.reason)),
         Effect.tap(() => join),
         Effect.flatMap((text) => Schema.decodeUnknownEffect(Plugins)(text).pipe(Effect.mapError(failed("plugins")))),
         Effect.map((plugins) => plugins.data.filter((each) => each.id.startsWith("dotfiles-opencode.")).length >= want && plugins.data.every((each) => ["active", "failed"].includes(each.state.status))),
         Effect.orElseSucceed(() => false),
       )
       const loop: Effect.Effect<void, never, Scope.Scope> = Effect.flatMap(settled, (done) => Effect.suspend(() => Bool.match(done, { onTrue: () => Effect.void, onFalse: () => PubSub.take(moved).pipe(Effect.andThen(loop)) })))
-      yield* loop.pipe(Effect.timeoutOrElse({ duration: "120 seconds", orElse: () => Effect.fail(new ScenarioFailed({ step: "ready", reason: "the server did not answer within 120 s" })) }))
+      yield* loop.pipe(Effect.timeoutOrElse({ duration: "120 seconds", orElse: () => Effect.flatMap(Ref.get(last), (met) => Effect.fail(new ScenarioFailed({ step: "ready", reason: `the server was not ready within 120 s; its last failed ask: ${met}` }))) }))
     }).pipe(Effect.scoped)
 
   /**
@@ -790,7 +805,13 @@ export const startServer = Effect.fn("scenarios.startServer")(function* (built: 
       yield* fs.makeDirectory(places.home, { recursive: true }).pipe(Effect.ignore)
       yield* fs.watch(places.home, { recursive: true }).pipe(Stream.runForEach(() => moved), Effect.ignore, Effect.forkIn(scope))
       const handle = yield* spawner.spawn(command).pipe(Scope.provide(scope), Effect.mapError(failed("serve")))
-      yield* handle.all.pipe(Stream.tap(() => moved), Stream.run(fs.sink(`${places.logs}/server-${n}.log`)), Effect.ignore, Effect.forkIn(scope))
+      const printed = yield* fs.open(`${places.logs}/server-${n}.log`, { flag: "w" }).pipe(Scope.provide(scope), Effect.mapError(failed("server log")))
+      // Kept, then a sign: a wait that reads the logs on it finds the line there.
+      yield* handle.all.pipe(
+        Stream.runForEach((chunk) => printed.writeAll(chunk).pipe(Effect.andThen(Bool.match(onlyAnswers(new TextDecoder().decode(chunk)), { onTrue: () => Effect.void, onFalse: () => moved })))),
+        Effect.ignore,
+        Effect.forkIn(scope),
+      )
       // The process's exit, awaited once and shared: a stop or a kill waits on it instead of looking again and again. How
       // it ended is kept beside the start's log (`server-<n>.exit`: `exit <code>`, or `signal <name>` for a process a
       // signal ended, which the spawner answers as a failure), so a server that ends on its own, mid-prompt and silent,
