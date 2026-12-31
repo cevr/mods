@@ -4,17 +4,28 @@
 // cell names every handle the agent can no longer use, and each method then either answers or says what happened: never
 // an unnamed handle whose method fails, and never a failure without its name and words.
 import { Effect, Option } from "effect"
-import { cell, context, plain, quote, session, SIM } from "../runner/drive.ts"
+import { cell, context, kernelCall, plain, quote, session, SIM, until } from "../runner/drive.ts"
+import { gate } from "../runner/kit.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 import { DEFAULT_KNOBS, PSYCHO_AGENT, type Server } from "../runner/server.ts"
+import { reportsOf } from "./handback-once.ts"
 
 const KNOBS = { ...DEFAULT_KNOBS, kernel: "psycho-agent" } as const
 
-/** Binds `sh` (a shell left running) and `sub` (a subagent on the scripted model), and shows their states. */
-const BIND = [
+/**
+ * Binds `sh` (a shell that has ended) and `sub` (a subagent on the scripted model, its turn held until the scenario
+ * opens `url`, kit.ts `gate`), so their states at the end of this cell are the same however long its steps took.
+ */
+const bind = (url: string) => [
   'const sh = await tools.shell({ command: "true", background: true, description: "Ends at once" })',
-  'const sub = await tools.subagent({ agent: "worker", model: "sim/sim-model", description: "Probe", prompt: "verify: say SUBDONE" })',
+  "await sh.wait()",
+  `const sub = await tools.subagent({ agent: "worker", model: "sim/sim-model", description: "Probe", prompt: ${quote(`${kernelCall(`await tools.shell({ command: ${quote(`curl -s ${url}`)}, description: "Turn holder" })`)}\nverify: say SUBDONE`)} })`,
+  'console.log("SUB" + "=" + sub.sessionID)',
 ].join("; ")
+
+/** Whether the subagent `bind` started in `id` has ended: its report is in that session. */
+const ended = (server: Server, id: string) =>
+  until(context(server, id), (text) => Option.exists(Option.fromNullishOr(/SUB=(ses_[A-Za-z0-9]+)/.exec(plain(text))), (found) => reportsOf(text, found[1] ?? "") > 0), 60_000)
 
 /** Each method's answer, joined by " | ": the handle's state, or the failure's name and words. */
 const METHODS = [
@@ -43,12 +54,16 @@ export const psychoHandles: Scenario = {
   run: Effect.gen(function* () {
     const scratch = yield* Scratch
     const server = yield* scratch.server
+    const page = yield* gate
     return yield* Effect.gen(function* () {
       yield* server.restart(KNOBS)
       const psycho = yield* session(server, SIM, PSYCHO_AGENT)
       const worker = yield* session(server, SIM, "worker")
       const bun = yield* session(server)
-      const bound = { psycho: yield* shown(server, psycho, "PBOUND", BIND), worker: yield* shown(server, worker, "WBOUND", BIND), bun: yield* shown(server, bun, "BBOUND", BIND) }
+      const bound = { psycho: yield* shown(server, psycho, "PBOUND", bind(page.url("sub"))), worker: yield* shown(server, worker, "WBOUND", bind(page.url("sub"))), bun: yield* shown(server, bun, "BBOUND", bind(page.url("sub"))) }
+      // Let go now, each subagent ends and reports: the next cell finds it done.
+      yield* page.open("sub")
+      yield* Effect.forEach([psycho, bun], (id) => ended(server, id))
       const before = { psycho: yield* shown(server, psycho, "PBEFORE", "0"), worker: yield* shown(server, worker, "WBEFORE", "0"), bun: yield* shown(server, bun, "BBEFORE", "0") }
       yield* server.restart(KNOBS)
       const after = { psycho: yield* shown(server, psycho, "PAFTER", "0"), bun: yield* shown(server, bun, "BAFTER", "0") }
@@ -65,6 +80,6 @@ export const psychoHandles: Scenario = {
         [!names(named.psycho, "sub") && after.psycho.split(" | ").slice(1).every((each) => each === "done"), `psychoscript keeps the subagent handle usable and unnamed (${after.psycho})`],
         [names(named.bun, "sh") && names(named.bun, "sub"), `Bun names both handles, whose methods a restart drops (${named.bun.join(" / ")})`],
       ])
-    }).pipe(Effect.ensuring(Effect.ignore(server.restart(DEFAULT_KNOBS))))
+    }).pipe(Effect.ensuring(page.open("sub")), Effect.ensuring(Effect.ignore(server.restart(DEFAULT_KNOBS))))
   }),
 }
