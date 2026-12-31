@@ -96,10 +96,16 @@ export interface StoredSession {
 
 const beganOf = (from: Templates, stored: StoredSession) => Number(from.session.time_created) - stored.agoMs
 
+/**
+ * A stored session's title. The host names an untitled root when it first runs, in the middle of a scenario, and the
+ * template may or may not have been named by the time it is cloned.
+ */
+const TITLE = "Stored session"
+
 const sessionRow = (from: Templates, stored: StoredSession): Row => {
   const began = beganOf(from, stored)
   const parent = Option.match(Option.fromUndefinedOr(stored.parent), { onNone: () => ({}), onSome: (parent_id) => ({ parent_id }) })
-  return { ...cloneRow({ ...from.session, slug: `${String(from.session.slug)}-${stored.id}` }, [[String(from.session.id), stored.id]]), ...parent, time_created: began, time_updated: began }
+  return { ...cloneRow({ ...from.session, slug: `${String(from.session.slug)}-${stored.id}` }, [[String(from.session.id), stored.id]]), ...parent, title: TITLE, time_created: began, time_updated: began }
 }
 
 /** The rows of one session's turns, their ids numbered from `first` on, each with its table. */
