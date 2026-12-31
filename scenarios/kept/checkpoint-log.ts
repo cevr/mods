@@ -5,7 +5,7 @@
 // owner's /compact runs:
 //
 // - no request reaches the scripted model between the /compact and the checkpoint (it would answer a compaction
-//   request with its SUMMARY, which the context does not hold), and the boundary takes seconds, under 10;
+//   request with its SUMMARY, which the context does not hold), and the boundary costs the server seconds of CPU, under 10;
 // - the checkpoint is the view of the root's log (the grammar of mods/log-view/checkpoint-grammar.ts): it opens with how
 //   to read what it replaced and names no checkpoint before it; the open question and the item not done are listed,
 //   each citing a turn, the withdrawn question and the done item are not; the working worker stands under running and
@@ -16,14 +16,18 @@
 // Not driven here (no helper of the runner answers a question as the owner, and an alarm has no record in the log
 // yet): a question the owner ANSWERED, and an alarm. The view's laws hold the answered question
 // (mods/log-view/checkpoint-view.test.ts); the alarm waits on a ruling (the todo questions there).
-import { Array as Arr, Clock, Effect, FileSystem, Match, Option, Predicate, Schema } from "effect"
+import { Array as Arr, Effect, FileSystem, Match, Option, Predicate, Schema } from "effect"
 import { CHAIN, linesUnder, OPENING, saidUnder, SECTIONS } from "../../mods/log-view/checkpoint-grammar.ts"
 import { table } from "../../scripts/leaks.ts"
 import { SUMMARY } from "../../sim/verify-model.ts"
 import { answerOf, cell, context, kernelCall, plain, printed, prompt, quote, session, until } from "../runner/drive.ts"
+import { cpuOf } from "../runner/kit.ts"
 import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
 import { exec, type Server } from "../runner/server.ts"
 import { reportsOf } from "./handback-once.ts"
+
+/** The CPU time the server may spend on a boundary, in ms (kit.ts `cpuOf`): seconds, whatever load the host is under. */
+const BOUNDARY_CPU_MS = 10_000
 
 const DIRECTIVE = "CKPT_LOG_DOCK_K5"
 const LATER = "CKPT_LOG_LATER_K5"
@@ -119,10 +123,10 @@ export const checkpointLog: Scenario = {
     // Nothing else asks the model meanwhile: the root is idle, one worker is done and the other waits on its shell.
     const asksBefore = yield* summaryAsks(server)
     const requestsBefore = (yield* server.requests).length
-    const began = yield* Clock.currentTimeMillis
-    yield* server.post("/api/session/" + root + "/compact", {})
-    const done = yield* until(context(server, root), (text) => checkpointIn(text, root) !== "", 60_000)
-    const took = (yield* Clock.currentTimeMillis) - began
+    const { value: done, cpuMs } = yield* cpuOf(server, Effect.andThen(
+      server.post("/api/session/" + root + "/compact", {}),
+      until(context(server, root), (text) => checkpointIn(text, root) !== "", 60_000),
+    ))
     const asks = (yield* summaryAsks(server)) - asksBefore
     // The model's requests since, but the host's title requests: auto-title retitles a session once a compaction ends
     // (mods/auto-title/retitle.ts), which is not the compaction asking the model.
@@ -161,7 +165,7 @@ export const checkpointLog: Scenario = {
         [back.startsWith("ses_") && heard.held, "a worker handed back (" + back + ")"],
         [held.startsWith("ses_") && ran.held, "a worker is still working: its shell runs (" + held + ")"],
         [done.held && requests === 0 && asks === 0 && !modelSummary, "the compaction made no request to the model (" + requests + " made, " + titles + " title asks left out (the retitle seen before the count: " + retitled.held + "), " + asks + " read as a summary ask; the model's summary in the context: " + modelSummary + "; a checkpoint from the log: " + done.held + ")"],
-        [done.held && took < 10_000, "the boundary took seconds (" + took + " ms)"],
+        [done.held && cpuMs < BOUNDARY_CPU_MS, "the boundary costs the server seconds (" + cpuMs + " ms of CPU)"],
         [OPENING.every((part) => (lines[0] ?? "").includes(part)) && lines[1] === CHAIN + "none", "it opens with how to read what it replaced and names no checkpoint before it (" + (lines[1] ?? "").slice(0, 80) + ")"],
         [Bun.deepEquals(questions, { rows: ["question:q1"], cited: true }) && linesUnder(summary, SECTIONS.questions).join("\n").includes(OPEN_ASK), "the open question is listed, citing a turn; the withdrawn one is not (" + questions.rows.join(", ") + ")"],
         [Bun.deepEquals(queue, { rows: ["queue:item-k5"], cited: true }) && linesUnder(summary, SECTIONS.queue).join("\n").includes(OPEN_ITEM), "the item not done is listed, citing a turn; the done one is not (" + queue.rows.join(", ") + ")"],

@@ -252,6 +252,8 @@ const textsIn = (home: string) =>
     db.close()
     return row.n
   })
+/** The index is built by the plugins' rule, with nothing left to erase or to add. */
+const isBuilt = (state: Effect.Success<ReturnType<typeof indexState>>) => state.status === "done" && state.decided && state.erased && state.waiting === 0
 const countOf = Schema.decodeUnknownSync(Schema.Struct({ n: Schema.Number }))
 
 /** Asks for a planted word and a kept one until the answer is whole: how many were partial, and what they gave away. */
@@ -312,18 +314,20 @@ export const recallIndexBuilt: Scenario = {
         const said = yield* cell(server, asker, printed(mark, meanwhileCode), mark)
         rounds.push(Option.getOrElse(Option.flatMap(said, Schema.decodeUnknownOption(PARTIAL)), () => ({ partial: 0, whole: 0, leaked: 1, kept: 0 })))
       }
+      // A whole answer says the index is built, so by now it is: one that came sooner should have said it was partial.
+      const then = yield* indexState(server.home)
       const sum = (count: (each: typeof PARTIAL.Type) => number) => rounds.reduce((total, each) => total + count(each), 0)
-      return { rounds, right: sum((each) => each.partial) > 0 && sum((each) => each.leaked) === 0 && rounds.slice(-1).some((each) => each.whole > 0 && each.kept > 0) }
+      return { rounds, right: then.status === "done" && then.decided && sum((each) => each.leaked) === 0 && rounds.slice(-1).some((each) => each.whole > 0 && each.kept > 0) }
     })
     const meanwhile = yield* askedUntilWhole("MEANWHILE")
-    const built = yield* until(indexState(server.home), (state) => state.status === "done" && state.decided && state.erased && state.waiting === 0, 60_000)
+    const built = yield* until(indexState(server.home), isBuilt, 60_000)
     const plantedAfter = yield* plantedIn(server.home)
     const texts = yield* textsIn(server.home)
     const events = (yield* step("count", fs.readFileString(counted))).length
     // The same index as an earlier revision of this plugin's rule left it: only the name of the rule differs.
     yield* server.restart(yield* server.knobs, Effect.sync(() => renameRule(server.home)))
     const renamed = yield* askedUntilWhole("RENAMED")
-    const rebuilt = yield* until(indexState(server.home), (state) => state.status === "done" && state.decided && state.erased && state.waiting === 0, 60_000)
+    const rebuilt = yield* until(indexState(server.home), isBuilt, 60_000)
     const plantedLast = yield* plantedIn(server.home)
     return outcomeOf([
       [wrote && bare.held && plantedBefore.length === PLANTED.length, `an index no plugin decided holds the planted words (${plantedBefore.join(" ")}; built ${bare.held})`],

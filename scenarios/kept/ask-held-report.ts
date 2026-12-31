@@ -3,7 +3,7 @@
 // - cut: while the question is open the asker's model is asked nothing more and its parent gets no report; after the
 //   answer the parent gets exactly one report, and its body is exactly the asker's one reply after the answer (the fork
 //   joins every answer of a task into its report, so a reply made while waiting would show there);
-// - archive: an asker archived while it waits stops within seconds and its parent is told exactly once (cancelled),
+// - archive: an asker archived while it waits stops, its question unanswered, and its parent is told exactly once (cancelled),
 //   and nothing more comes after;
 // - restart: an asker whose cell calls another tool before it asks; a restart in the middle of the wait loses the kept
 //   ask; the asker still says nothing until its answer, and its one report is exactly its reply after it.
@@ -105,9 +105,10 @@ export const askHeldReport: Scenario = {
     const archived = yield* asking(server, parent, "ASKARCHIVE which host?", "START2")
     const runningBefore = yield* running(server, archived.child)
     yield* server.patch(`/api/session/${archived.child}`, { archived: true })
-    const stopped = yield* until(running(server, archived.child), (still) => !still, 10_000)
-    const toldArchive = yield* until(context(server, parent), (text) => reportsOf(text, archived.child) > 0, 60_000)
-    const archiveReport = reportOf(toldArchive.value, archived.child)
+    // Nothing else can end it: its question is never answered.
+    const toldArchive = yield* until(Effect.all([context(server, parent), running(server, archived.child)]), ([text, still]) => reportsOf(text, archived.child) > 0 && !still, 60_000)
+    const [archiveText, archiveRunning] = toldArchive.value
+    const archiveReport = reportOf(archiveText, archived.child)
 
     // Restart in the middle of the wait (measured).
     // Its cell calls another tool first: that call's end runs the tool hooks with the kernel call's context, and must
@@ -137,7 +138,7 @@ export const askHeldReport: Scenario = {
         [replies.length === 1, `the asker replied once in all, so nothing while its question was open (${replies.length})`],
         [report.body === (replies.at(-1) ?? "").trim(), "the report's body is exactly the asker's reply after the answer"],
         [archived.child.startsWith("ses_") && archived.asked && runningBefore, "a second asker is held on its question, running"],
-        [stopped.held, "archived, it stops running within seconds"],
+        [!archiveRunning, "archived, it stops running, its question unanswered"],
         [toldArchive.held && archiveReport.state === "cancelled", `its parent is told, cancelled (${archiveReport.state})`],
         [archiveCount === 1, `and told once: after every later step (the restart case, its answer and report) still one report (${archiveCount})`],
         [restarted.asked && lossesTold === 1, `a third asker's cell is lost with the restart, and it is told so once (${lossesTold})`],

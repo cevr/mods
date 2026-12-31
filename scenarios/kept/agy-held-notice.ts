@@ -7,11 +7,13 @@
 // - N2 a further minute and a half later it has still one: a hold that re-latches is the same hold; none names the sixteen
 //   that run;
 // - N3 the seventeen stop, and no agy process is left.
-import { Clock, DateTime, Effect, FileSystem, Option } from "effect"
+import { Array as Arr, Clock, DateTime, Effect, FileSystem, Option, Schema } from "effect"
 import { USAGE_SAMPLE } from "../../mods/acp-agent/memory/usage-sample.ts"
 import { cell, context, plain, printed, quote, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
-import { DEFAULT_KNOBS } from "../runner/server.ts"
+import { DEFAULT_KNOBS, type Server } from "../runner/server.ts"
+import { sqlite } from "../runner/store.ts"
+import { HELD_NOTICE } from "../../mods/orchestrate/held-notice.ts"
 import { PROVIDER } from "../../mods/pool/antigravity/data.ts"
 import { agyProcs } from "./agy-held.ts"
 
@@ -29,6 +31,17 @@ const usageAt = (now: number) => USAGE_SAMPLE
 
 const starts = (n: number, lane: string) => `(async () => { const out = []; for (let i = 1; i <= ${n}; i += 1) { const h = await tools.subagent({ agent: "agy", description: "notice w" + i + " (lane: ${lane})", prompt: "HANG notice " + i }); out.push([h.sessionID, h.observation?.phase?._tag ?? "none"].join(" ")) } return out.join(" ||| ") })()`
 const stopAll = (ids: ReadonlyArray<string>) => `Promise.all(${quote([...ids])}.map((id) => tools.subagent.handle(id).then((h) => h.stop()).then(() => "ok", (e) => "ERR " + e.message))).then((all) => all.join(","))`
+
+const decodeTimes = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ at: Schema.Number })))
+/** When `child` was given its task, moments before it was held, and when its parent was told (the held notices' own stamp, mods/orchestrate/opencode/held-notices.ts); 0 for one not kept. */
+const timesOf = (server: Server, child: string) =>
+  sqlite("held times", `${server.home}/.local/share/opencode/opencode.db`, true, (db) => {
+    const first = (sql: string, key: string) => Option.getOrElse(Option.map(Arr.head(decodeTimes(db.query(sql).all(key))), (row) => row.at), () => 0)
+    return [
+      first("SELECT time_created AS at FROM session_message WHERE session_id = ? AND type = 'user' ORDER BY time_created LIMIT 1", child),
+      first("SELECT json_extract(value, '$.at') AS at FROM kv WHERE key LIKE '%:held/' || ?", child),
+    ] as const
+  })
 
 /** The held notices a parent's context holds: each `subagent-held` block's text. */
 const noticesIn = (text: string) => plain(text).split('<background-result kind="subagent-held"').slice(1).map((block) => block.split("</background-result>")[0] ?? "")
@@ -75,18 +88,20 @@ export const agyHeldNotice: Scenario = {
     const ids = rows.map((row) => row[0] ?? "")
     const past = rows[BASE]?.[0] ?? ""
     notes.push("note: starts: " + said.slice(0, 600))
-    const heldAt = yield* Clock.currentTimeMillis
     const first = yield* until(context(server, parent), (text) => noticesIn(text).length > 0, 180_000)
-    const toldAt = yield* Clock.currentTimeMillis
+    // Both times are the server's own, whatever kept the starts' cell or this scenario waiting: the child's task as the
+    // host recorded it (its hold can only come later), and the notice as its plugin stamped it.
+    const [givenAt, toldAt] = yield* timesOf(server, past)
+    const boundMs = toldAt - givenAt
     // A second notice would come within the next re-latches (one a minute): none may.
     const later = noticesIn((yield* until(context(server, parent), (text) => noticesIn(text).length > 1, 90_000)).value)
-    notes.push(`note: first notice after ${Math.round((toldAt - heldAt) / 1000)} s: ${(noticesIn(first.value)[0] ?? "").slice(0, 900)}`)
+    notes.push(`note: first notice after ${Math.round(boundMs / 1000)} s: ${(noticesIn(first.value)[0] ?? "").slice(0, 900)}`)
     const notice = later[0] ?? ""
     const stopped = yield* cell(server, parent, printed("STOPS", stopAll(ids)), "STOPS", 90_000)
     const left = (yield* until(mine, (procs) => procs.length === 0, 20_000)).value
     return outcomeOf([
       [rows.length === BASE + 1 && rows.slice(0, BASE).every((row) => row[1] !== "Held") && rows[BASE]?.[1] === "Held", `sixteen run and the seventeenth is held on the width (${said.slice(0, 300)})`],
-      [first.held && toldAt - heldAt >= 55_000, `N1 a held notice comes, past the bound (${Math.round((toldAt - heldAt) / 1000)} s)`],
+      [first.held && givenAt > 0 && boundMs >= HELD_NOTICE.afterMs, `N1 a held notice comes, past the bound (${boundMs} ms after the held start's task, bound ${HELD_NOTICE.afterMs} ms)`],
       [notice.includes(past) && /held on antigravity\/\S+/.test(notice) && /Held until /.test(notice) && notice.includes("pool_available") && notice.includes("resumes by itself"), "N1 it names the seventeenth, its provider and model, until when, and the choices"],
       [!/\bmain\b/.test(notice), "N1 the login's label is not in it"],
       [later.length === 1, `N2 one notice still, a minute and a half on (${later.length})`],

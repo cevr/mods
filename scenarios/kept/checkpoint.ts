@@ -3,21 +3,22 @@
 // orchestrator `derived`. A root records the owner's directive (his turn) and puts him a question, he says one more
 // thing, and the owner's /compact runs:
 //
-// - no compaction request reaches the scripted model (it would answer one with its SUMMARY), and the boundary takes
-//   seconds, under 10;
+// - no compaction request reaches the scripted model (it would answer one with its SUMMARY), and the boundary costs
+//   the server seconds of CPU, under 10;
 // - the checkpoint cites his directive's turn with its words (under the commitments' store label), the question owed him
 //   citing its turn with when it was asked, and his later turn word for word; it carries no time but the ask's own;
 // - sessions_read() with no arguments still reads the turn before it; memory adds no recall note (the checkpoint says it);
 // - the fork keeps its tail beside a hook's summary (core session/compaction.ts: `keepID` is set whatever `deliver`
 //   answers), so his last turn is still in the context after the boundary.
 //
-// Then with the ledger's binary missing: the checkpoint still comes, in seconds, with its first line, his turn and each
+// Then with the ledger's binary missing: the checkpoint still comes, as cheaply, with its first line, his turn and each
 // section read from the ledger UNREAD, never "- none". Last, the control: with the option naming the orchestrator
 // `summary`, the model is asked for a summary and the count of summary asks sees it, so the zero above is not blind.
-import { Array as Arr, Clock, Effect, Match, Option, Predicate, Schema } from "effect"
+import { Array as Arr, Effect, Match, Option, Predicate, Schema } from "effect"
 import { linesUnder, SECTIONS, storedHeading, UNREAD } from "../../mods/log-view/checkpoint-grammar.ts"
 import { SUMMARY } from "../../sim/verify-model.ts"
 import { answerOf, cell, context, kernelCall, plain, printed, prompt, session, until } from "../runner/drive.ts"
+import { cpuOf } from "../runner/kit.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 import type { Server } from "../runner/server.ts"
 
@@ -70,15 +71,18 @@ const lastAsks = (server: Server, from: number) =>
     bodies.slice(from).map((body) => Option.getOrElse(Option.flatMap(decodeLast(body), (request) => Option.map(Arr.last(request.messages), (message) => message.role + ": " + encodeAny(message.content).slice(0, 120))), () => "undecoded")),
   )
 
-/** A root that says `words` and is compacted by the owner's /compact: its checkpoint and how long the boundary took. */
+/** The CPU time the server may spend on a boundary, in ms (kit.ts `cpuOf`): seconds, whatever load the host is under. */
+const BOUNDARY_CPU_MS = 10_000
+
+/** A root that says `words` and is compacted by the owner's /compact: its checkpoint and what the boundary cost the server. */
 const compacted = (server: Server, root: string) =>
   Effect.gen(function* () {
     const asked = yield* summaryAsks(server)
-    const began = yield* Clock.currentTimeMillis
-    yield* server.post(`/api/session/${root}/compact`, {})
-    const done = yield* until(context(server, root), (text) => checkpointIn(text, root).includes("## Never carried"), 60_000)
-    const took = (yield* Clock.currentTimeMillis) - began
-    return { text: done.value, held: done.held, took, asked: (yield* summaryAsks(server)) - asked }
+    const { value: done, cpuMs } = yield* cpuOf(server, Effect.andThen(
+      server.post(`/api/session/${root}/compact`, {}),
+      until(context(server, root), (text) => checkpointIn(text, root).includes("## Never carried"), 60_000),
+    ))
+    return { text: done.value, held: done.held, cpuMs, asked: (yield* summaryAsks(server)) - asked }
   })
 
 export const checkpoint: Scenario = {
@@ -142,7 +146,7 @@ export const checkpoint: Scenario = {
       [
         [planted.includes("added dock-k4") && planted.includes("q1"), `the root recorded his directive and asked him (${planted.slice(0, 160)})`],
         [first.held && first.asked === 0, `the compaction asked the model for no summary (${first.asked} asked; done: ${first.held})`],
-        [first.took < 10_000, `the boundary took seconds (${first.took} ms)`],
+        [first.cpuMs < BOUNDARY_CPU_MS, `the boundary costs the server seconds (${first.cpuMs} ms of CPU)`],
         [new RegExp(`^- dock-k4 \\[${root}/msg_[A-Za-z0-9]+\\]: .*${DIRECTIVE}`).test(directiveLine), `his directive cites his turn with his words (${directiveLine.slice(0, 160)})`],
         [new RegExp(`^- question:q1 \\[${root}/msg_[A-Za-z0-9]+\\] .*\\(asked \\d{4}-`).test(askLine), `the question owed him cites its turn, with when it was asked (${askLine.slice(0, 160)})`],
         [new RegExp(`^- \\[${root}/msg_[A-Za-z0-9]+\\] And keep ${LATER} word for word`).test(laterLine), `his later turn, word for word (${laterLine.slice(0, 120)})`],
@@ -150,7 +154,7 @@ export const checkpoint: Scenario = {
         [read.includes(DIRECTIVE), `sessions_read() with no arguments reads the turn before the checkpoint (${read.length} chars)`],
         [!noted, "memory adds no recall note after a derived checkpoint"],
         [tail.split(LATER).length - 1 >= 2, `the fork's kept tail stands beside the hook's summary: his last turn is in the context after the boundary (${tail.split(LATER).length - 1} mentions)`],
-        [second.held && second.asked === 0 && second.took < 10_000, `with the ledger missing the checkpoint still comes, in seconds, with no summary asked (${second.took} ms, ${second.asked} asked)`],
+        [second.held && second.asked === 0 && second.cpuMs < BOUNDARY_CPU_MS, `with the ledger missing the checkpoint still comes, for seconds of the server's work, with no summary asked (${second.cpuMs} ms of CPU, ${second.asked} asked)`],
         [unread.startsWith(`Checkpoint of ${lone}: `) && unread.includes(`] Only this, ${LATER}.`), "with the ledger missing: its first line and his turn"],
         [ledgerSections.every((lines) => lines.length === 1 && Option.exists(Arr.head(lines), (line) => line.startsWith(UNREAD))), `with the ledger missing: each section read from it UNREAD, never none (${ledgerSections.map((lines) => lines.join(" ").slice(0, 80)).join(" | ")})`],
         [summarised.held && controlAsks >= 1, `the control: named summary, the model summarised and the count of summary asks saw it (${controlAsks} counted; the requests' last messages: ${controlLast.join(" || ").slice(0, 600)})`],

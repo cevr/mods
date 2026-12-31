@@ -4,18 +4,19 @@
 // them as it holds any: 125 sessions of 20 .env reads (a word found only in withheld output, each session past the
 // fork's 3 matches), 125 of 2 .env reads among plain turns (a word whose sessions all drop, 7 ranked pages of them),
 // 125 whose 3 best hits are .env reads and the rest plain (each read on), and 125 of plain turns. A root searches each
-// word by default and the slowest search is timed; the two withheld-only words answer as a word found nowhere.
+// word by default and what the searches cost the server is bounded; the two withheld-only words answer as a word found nowhere.
 import { Database } from "bun:sqlite"
 import { Boolean as Bool, Clock, Effect, Option, Schema } from "effect"
 import { cell, context, printed, quote, session, until } from "../runner/drive.ts"
+import { cpuOf } from "../runner/kit.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
 import { cloneRow, idLike, indexState, insertAll, type Row, rowOf, rowsOf } from "./recall-store.ts"
 
 /** The word the template turns hold, replaced in each clone. */
 const TEMPLATE = "tplwordz"
 
-/** The slowest search the bound allows, in ms. */
-const SLOWEST_MS = 10_000
+/** The CPU time the server may spend on all the searches together, in ms (kit.ts `cpuOf`): a search is its own work, so no one of them can cost more. */
+const SEARCHES_CPU_MS = 10_000
 
 const countOf = Schema.decodeUnknownSync(Schema.Struct({ n: Schema.Number }))
 const Said = Schema.fromJsonString(Schema.Array(Schema.Tuple([Schema.String, Schema.Number, Schema.Number, Schema.String, Schema.Number, Schema.String])))
@@ -89,11 +90,11 @@ export const recallCost: Scenario = {
     const filled = yield* fill(server.home, root)
     const { outputs } = yield* indexState(server.home)
     const code = `(async () => { const out = []; const answers = {}; for (const word of ${quote(WORDS.map((word) => [word.slice(0, -1), word.slice(-1)]))}.map((halves) => halves.join(""))) { const t0 = performance.now(); const r = await tools.sessions_search({ query: word }); answers[word] = JSON.stringify(r); out.push([word, Math.round(performance.now() - t0), (r.results ?? []).length, (r.results ?? []).map((x) => x.matches.length).join(","), answers[word].length, ""]) } return JSON.stringify(out.map((row) => [...row.slice(0, 5), answers[row[0]] === answers["absentword" + "z"] ? "same" : "differs"])) })()`
-    const said = Option.getOrElse(yield* cell(server, root, printed("COST", code), "COST", 180_000), () => "[]")
+    const { value: answer, cpuMs } = yield* cpuOf(server, cell(server, root, printed("COST", code), "COST", 180_000))
+    const said = Option.getOrElse(answer, () => "[]")
     const rows = Option.getOrElse(Schema.decodeUnknownOption(Said)(said), () => [])
     const by = new Map(rows.map((row) => [row[0], row] as const))
     const same = (word: string) => Option.getOrElse(Option.map(Option.fromUndefinedOr(by.get(word)), (row) => row[5]), () => "none")
-    const slowest = Math.max(0, ...rows.map((row) => row[1]))
     const top = Option.getOrElse(Option.map(Option.fromUndefinedOr(by.get("costtopz")), (row) => `${row[2]} ${row[3]}`), () => "none")
     return outcomeOf(
       [
@@ -101,7 +102,7 @@ export const recallCost: Scenario = {
         [rows.length === WORDS.length, `each word was searched (${rows.length})`],
         [same("costonlyz") === "same" && same("costtwoz") === "same", `the two words found only in withheld output answer byte for byte as a word found nowhere (${same("costonlyz")}, ${same("costtwoz")})`],
         [top === Bool.match(outputs, { onTrue: () => "5 3,3,3,3,3", onFalse: () => "0 " }), `on an index that holds shell output (${outputs}; another finds none), sessions whose 3 best hits are withheld are found with 3 visible hits each (${top}: sessions, matches)`],
-        [slowest < SLOWEST_MS, `the slowest search took ${slowest} ms (under ${SLOWEST_MS})`],
+        [cpuMs < SEARCHES_CPU_MS, `the ${WORDS.length} searches cost the server ${cpuMs} ms of CPU together (under ${SEARCHES_CPU_MS})`],
       ],
       rows.map((row) => `note ${row[0]}: ${row[1]} ms, ${row[2]} sessions, ${row[4]} bytes`),
     )

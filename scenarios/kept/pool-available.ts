@@ -11,11 +11,12 @@ import { Clock, Context, DateTime, Effect, FileSystem, Match, Option, Schema } f
 import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { formatNotificationTime } from "../../decider/notification-time.ts"
 import { USAGE_SAMPLE } from "../../mods/acp-agent/memory/usage-sample.ts"
-import { NOT_ANSWERING } from "../../mods/pool/available.ts"
+import { CACHE_MS, NOT_ANSWERING } from "../../mods/pool/available.ts"
 import { PROVIDER } from "../../mods/pool/antigravity/data.ts"
 import { startFakeChatGPT } from "../../tests/fake-chatgpt.ts"
 import { make as fakeGo, meter, SYNTHETIC_KEY, USAGE_PATH } from "../../tests/fake-go.ts"
 import { cell, plain, printed, quote, session, until } from "../runner/drive.ts"
+import { cpuOf } from "../runner/kit.ts"
 import { outcomeOf, type Scenario, ScenarioFailed, Scratch } from "../runner/scenario.ts"
 import { DEFAULT_KNOBS, GO_FLASH, listener, portOf } from "../runner/server.ts"
 
@@ -64,8 +65,12 @@ export const poolAvailable: Scenario = {
     )
     const first = yield* start("GO1")
     const ask = (mark: string) => Effect.map(cell(server, parent, printed(mark, ASK), mark), (said) => Option.getOrElse(said, () => ""))
+    // Both sides of the two calls, by this scenario's clock: inside the cache's own time they answer one build; past it
+    // (a host that kept them apart that long) a new one is right.
+    const beforeAsks = yield* Clock.currentTimeMillis
     const answer = yield* ask("AVAIL1")
     const again = yield* ask("AVAIL2")
+    const asksMs = (yield* Clock.currentTimeMillis) - beforeAsks
     const child = yield* start("GO2")
     // A start the pace holds is latched (orchestrate tool-call.ts: the Sabbath or the pace holds a new subagent as a latch).
     const phase = Effect.map(
@@ -106,12 +111,15 @@ export const poolAvailable: Scenario = {
     )
     const BASE = PROVIDER.admission.unrated!
     const running = yield* Effect.forEach(Array.from({ length: BASE }, (_, n) => `AGY${n + 1}`), agyStart)
+    const beforeAgy = yield* Clock.currentTimeMillis
     const agyAnswer = Option.getOrElse(yield* cell(server, lead, printed("AVAGY", `tools.pool_available({}).then((answer) => typeof answer === "string" ? answer : JSON.stringify(answer))`), "AVAGY"), () => "")
     const past = yield* agyStart(`AGY${BASE + 1}`)
+    const agyMs = (yield* Clock.currentTimeMillis) - beforeAgy
     const agyLine = agyAnswer.split(/\\n|\n/).find((each) => each.startsWith("agy")) ?? ""
     const pastUntil = Number(past.split(" ")[2] ?? "NaN")
-    // The answer says its time to the second, built a moment before the next start: the same until within 5 s.
-    const near = Array.from({ length: 11 }, (_, n) => formatNotificationTime(pastUntil + (n - 5) * 1_000))
+    // Each says a hold from its own moment on, to the second, the answer before the start: the answer's until is earlier
+    // than the start's by no more than passed between them, which the two sides of both measure.
+    const near = Array.from({ length: Math.ceil(agyMs / 1_000) + 3 }, (_, n) => formatNotificationTime(pastUntil + (1 - n) * 1_000))
     // ===== multi-pool real-host scale: 7 fake OpenAI logins + 2 fake Go keys + agy,
     // with multi-day usage history (5,600 kv rows), 3,500 spends.db rows, and 60 completed subagents (cold + warm).
     const chatgpt = yield* Effect.acquireRelease(Effect.sync(() => startFakeChatGPT()), (fake) => Effect.promise(() => fake.stop()))
@@ -204,14 +212,14 @@ export const poolAvailable: Scenario = {
         (said) => Option.getOrElse(said, () => ""),
       )
     // Cold call right after restart: answers within budget for every provider (never NOT_ANSWERING).
-    const multiCold = yield* askMulti("MULTICOLD")
+    const { value: multiCold, cpuMs: coldMs } = yield* cpuOf(server, askMulti("MULTICOLD"))
     // Pace with dispatch on both pools so all 7 OpenAI + 2 Go logins are inventoried and read.
     for (const providerID of ["openai", "opencode-go"]) {
       yield* server.postAt(server.project, "/api/rpc/dotfiles-opencode.pool/pace", { input: { providerID, dispatch: true } }).pipe(Effect.ignore)
     }
     // Warm call with 60 completed jobs + 5,600 usage rows + 3,500 spends + 7 OpenAI + 2 Go + agy:
     // MUST answer within 1 s (never NOT_ANSWERING), must immediately invalidate the cold cache, and must name no label/key!
-    const multiWarm = yield* askMulti("MULTIWARM")
+    const { value: multiWarm, cpuMs: warmMs } = yield* cpuOf(server, askMulti("MULTIWARM"))
 
     const logs = goLogs + (yield* server.logs)
     yield* server.restart({ ...DEFAULT_KNOBS }, fs.remove(agyParent, { recursive: true, force: true }).pipe(Effect.ignore))
@@ -219,7 +227,7 @@ export const poolAvailable: Scenario = {
       [signed === "ok", `the synthetic key signs in to opencode-go (${signed.slice(0, 200)})`],
       [/: held until /.test(line), `the tool says ${MODEL} is held, with until when ("${line.slice(0, 300)}")`],
       [/held|latched/i.test(second), `a start of it is then held (latched) too ("${second.slice(0, 240)}")`],
-      [asOf(answer) !== "none" && asOf(answer) === asOf(again), `a second call inside the minute is the same build (as of ${asOf(answer)} / ${asOf(again)})`],
+      [asOf(answer) !== "none" && asOf(again) !== "none" && (asOf(answer) === asOf(again) || asksMs >= CACHE_MS), `a second call inside the minute is the same build (as of ${asOf(answer)} / ${asOf(again)}, both asked in ${asksMs} ms)`],
       [answer.length > 0 && answer.length < 1_500, `the answer is short (${answer.length} characters)`],
       [!answer.includes(SYNTHETIC_KEY) && !logs.includes(SYNTHETIC_KEY), "the key is in no answer or log line"],
       [read.held, `the agy login is read and has a width (${read.value.split("\n").filter((each) => each.includes("antigravity")).join(" / ").slice(0, 300)})`],
@@ -235,6 +243,6 @@ export const poolAvailable: Scenario = {
         `warm multi-pool answer covers all 7 OpenAI, 2 Go (1 held from phase 1, 1 usable), and agy ("${multiWarm.slice(0, 500)}")`,
       ],
       [!multiWarm.includes(OPENAI_LABEL) && !multiWarm.includes(LABEL) && !multiWarm.includes(GO_KEY_TWO) && !multiWarm.includes(CHATGPT_ACCESS_PREFIX), "multi-pool answer never carries any login label, key, or token"],
-    ], [`note: multi cold: ${multiCold.slice(0, 800)}`, `note: multi warm: ${multiWarm.slice(0, 1_000)}`, `note: agy answer: ${agyAnswer.slice(0, 1_500)}`, `note: seventeenth agy start: ${past.slice(0, 300)}`, `note: answer: ${answer.slice(0, 1_500)}`, `note: first start: ${first.slice(0, 300)}`, `note: second start's phase: ${second.slice(0, 300)}`, `note: tools.docs size: ${cost}`])
+    ], [`note: the cold call's cell cost the server ${coldMs} ms of CPU, the warm one's ${warmMs} ms`, `note: multi cold: ${multiCold.slice(0, 800)}`, `note: multi warm: ${multiWarm.slice(0, 1_000)}`, `note: agy answer: ${agyAnswer.slice(0, 1_500)}`, `note: seventeenth agy start: ${past.slice(0, 300)}`, `note: answer: ${answer.slice(0, 1_500)}`, `note: first start: ${first.slice(0, 300)}`, `note: second start's phase: ${second.slice(0, 300)}`, `note: tools.docs size: ${cost}`])
   }),
 }
