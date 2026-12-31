@@ -2,6 +2,7 @@
 // @reads-reason subprocess reads at mods/update/filestore/launcher.test.ts: const run = spawnSync([link, "run", "hello"], { env: { ...env, HOME: "/home/x", ANTHROPIC_BASE_
 import { describe, expect, test } from "bun:test"
 import { env, spawnSync } from "bun"
+import { FlagResolve } from "@opencode/core/flag/resolve"
 import { scratch as scratchDir } from "../../../tests/scratch.ts"
 import { launcher, SESSION_SEARCH } from "./launcher.ts"
 
@@ -77,6 +78,21 @@ describe("the opencode launcher", () => {
     }
     expect([last(true, {}), last(false, {}), last(true, { OPENCODE_FLAGS: "artifacts" })]).toEqual(["side_threads", "side_threads", "side_threads"])
     expect(last(true, { OPENCODE_FLAGS: "-side_threads" })).toBe("-side_threads")
+  })
+
+  test("keeps the direct tools: the fork's own parser reads full_codemode as off, by the launcher's word, whatever the build's default, unless the caller turns it on", () => {
+    using held = scratchDir("launcher-codemode-")
+    const binary = `${held.path}/opencode-fake`
+    put(binary, '#!/bin/sh\necho "${OPENCODE_FLAGS:-unset}"\n')
+    const link = `${held.path}/opencode`
+    const read = (search: boolean, caller: Record<string, string>) => {
+      put(link, launcher(binary, "/home/x/resident", search))
+      const overrides = spawnSync([link, "service", "restart"], { env: { PATH: env.PATH ?? "/usr/bin:/bin", HOME: "/home/x", ...caller } }).stdout.toString().trim()
+      return FlagResolve.resolve({ entries: [], channel: "latest", overrides }).full_codemode
+    }
+    const off = { enabled: false, source: "env" as const }
+    expect([read(true, {}), read(false, {}), read(true, { OPENCODE_FLAGS: "all" })]).toEqual([off, off, off])
+    expect(read(true, { OPENCODE_FLAGS: "full_codemode" })).toEqual({ enabled: true, source: "env" })
   })
 
   test("turns on the session search flag for what it starts only when SESSION_SEARCH is on, the caller's own flags after", () => {

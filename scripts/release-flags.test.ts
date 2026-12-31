@@ -13,6 +13,11 @@ describe("releaseFlags", () => {
     expect(launcherFlags(true).filter((flag) => RELEASE_OFF.includes(flag))).toEqual([])
   })
 
+  test("full_codemode, on by default in every build of the fork, is off in the installed launcher as it is in a run", () => {
+    expect(RELEASE_OFF).toContain("full_codemode")
+    expect([launcherFlags(true), launcherFlags(false)].map((flags) => flags.includes("-full_codemode"))).toEqual([true, true])
+  })
+
   test("the caller's other flags stay, and all still loses each", () => {
     expect(releaseFlags("automations,-media_blob")).toBe("automations,-media_blob,-full_codemode,-subagent_join,-tool_updates")
     expect(releaseFlags("all")).toBe("all,-full_codemode,-subagent_join,-tool_updates")
