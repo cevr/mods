@@ -26,11 +26,13 @@ export const SESSION_SEARCH: boolean = true
 /**
  * The fork flags an installed build runs with, for every process the launcher starts: `sqlite_fts` while session search
  * is on, and always `side_threads`, which makes OpenCode's own /btw and /side side threads (a build of the `latest`
- * channel has the flag off, and there /btw answers once in a dialog).
+ * channel has the flag off, and there /btw answers once in a dialog). `-full_codemode` turns that flag off (a leading
+ * `-`, the fork's packages/core/src/flag/resolve.ts): upstream #75816 has it on in every build for Claude, GPT-5 and
+ * other current models, and it moves `shell`, `read`, `edit`, `write`, `patch` and `websearch` behind `execute`.
  */
-export const launcherFlags = (sessionSearch: boolean): ReadonlyArray<string> => [...["sqlite_fts"].filter(() => sessionSearch), "side_threads"]
+export const launcherFlags = (sessionSearch: boolean): ReadonlyArray<string> => [...["sqlite_fts"].filter(() => sessionSearch), "side_threads", "-full_codemode"]
 
-/** The launcher's lines that turn on `launcherFlags`. */
+/** The launcher's lines that set `launcherFlags`. */
 const flagLines = (sessionSearch: boolean): ReadonlyArray<string> => [
   "# The fork's flags an installed build runs with (launcherFlags in launcher.ts); the caller's own flags win.",
   `OPENCODE_FLAGS="${launcherFlags(sessionSearch).join(",")}\${OPENCODE_FLAGS:+,$OPENCODE_FLAGS}" && export OPENCODE_FLAGS`,

@@ -104,12 +104,12 @@ describe("the opencode launcher", () => {
       put(link, launcher(binary, "/home/x/resident", on))
       return spawnSync([link, "run"], { env: { PATH: env.PATH ?? "/usr/bin:/bin", HOME: "/home/x", ...caller } }).stdout.toString().trim()
     }
-    expect(flags(false, {})).toBe("flags=side_threads")
-    expect(flags(true, {})).toBe("flags=sqlite_fts,side_threads")
-    expect(flags(true, { OPENCODE_FLAGS: "-sqlite_fts" })).toBe("flags=sqlite_fts,side_threads,-sqlite_fts")
+    expect(flags(false, {})).toBe("flags=side_threads,-full_codemode")
+    expect(flags(true, {})).toBe("flags=sqlite_fts,side_threads,-full_codemode")
+    expect(flags(true, { OPENCODE_FLAGS: "-sqlite_fts" })).toBe("flags=sqlite_fts,side_threads,-full_codemode,-sqlite_fts")
     expect(launcher(binary, "/home/x/resident")).toBe(launcher(binary, "/home/x/resident", SESSION_SEARCH))
     // On by default: every host's launcher gains the line.
     expect(SESSION_SEARCH).toBe(true)
-    expect(launcher(binary, "/home/x/resident").split("\n")).toContain('OPENCODE_FLAGS="sqlite_fts,side_threads${OPENCODE_FLAGS:+,$OPENCODE_FLAGS}" && export OPENCODE_FLAGS')
+    expect(launcher(binary, "/home/x/resident").split("\n")).toContain('OPENCODE_FLAGS="sqlite_fts,side_threads,-full_codemode${OPENCODE_FLAGS:+,$OPENCODE_FLAGS}" && export OPENCODE_FLAGS')
   })
 })

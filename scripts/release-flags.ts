@@ -4,8 +4,10 @@
 // (2026-11-18) that includes `full_codemode`, which moves `shell`, `read`,
 // `edit`, `write`, `patch` and `websearch` behind Code Mode's `execute` tool:
 // a scripted model's direct `shell` call then finds no tool, no shell starts,
-// and the dock reads `0 shells` (tests/prime-panel.test.ts). The owner runs a
-// `latest` build (scripts/daily.ts), where `full_codemode` is off, so a run
+// and the dock reads `0 shells` (tests/prime-panel.test.ts). Since upstream
+// #75816 (2026-12-30) a `latest` build has it on too, for Claude, GPT-5
+// and other current models. The owner's build has it off, by the installed
+// launcher's word (`launcherFlags`, mods/update/filestore/launcher.ts), so a run
 // turns it off too unless its caller names it in `OPENCODE_FLAGS`. The list
 // outranks the config, so a run that wants Code Mode's full tools names
 // `full_codemode` there, not in `experimental.full_codemode`.
