@@ -1,9 +1,10 @@
 // @reads cmd/*
-// accept: deep (39.5 s alone on a quiet host: 1-minute load 4.5–5.2 on 12 cores; a fork service from source, started again beside the one before it, or killed under commands that outlive it)
+// accept: deep (49.5 s alone on a quiet host: 1-minute load 4.4–10.3 on 12 cores; a fork service from source, started again beside the one before it, or killed under commands that outlive it)
 // accept: one at a time (each run's shells must outlast the server's end)
 // A lost cell is told in the first turn its session has after the loss, and that turn is the only one the loss gives
 // (owner, 2026-12-28). Three worlds where the loss, or the end of the shell the cell awaited, is not plain as that turn
-// starts: the server that ran the cell still runs as the next one starts and resumes its sessions; the command outlives
+// starts: the server that ran the cell still runs as the next one starts, which gives the sessions that server claimed no
+// turn until it is gone (a session has one owner), and then tells each what is true of its command; the command outlives
 // its server and the daemon that ran it; the plugins reload under another session's turn while the command runs on. The
 // model's answers are held until all that is owed has come: a letter that comes meanwhile is a turn more.
 // tests/one-lost-cause.test.ts holds the law where the server and its commands are gone; the model of it is
@@ -50,6 +51,12 @@ const decodeMessage = Schema.decodeUnknownOption(Schema.Struct({ metadata: Notic
 const UNTRUE = /To run it again so that it survives a restart|own notice tells its end/g
 /** What a letter says beside the host's notice of a command that still runs, whose end no one will tell. */
 const LAST = "the shell still ran when its own notice was written, and no record of its end will come"
+/** What only a session whose command still runs may read. */
+const RUNS = /<background-result kind="shell" id="[^"]*" state="running"|the shell still r[au]ns?\b|which is still running under pid/g
+/** What a letter says of an awaited command that went with its server. */
+const GONE = "no record of how the shell ended was found"
+/** How long the next server is watched beside the one it follows: past its start, and one of its looks (each 5 s) for a server that is gone. */
+const BESIDE = "6 seconds"
 const count = (text: string, what: RegExp) => [...text.matchAll(what)].length
 
 /** The world with its model held by mark, and what each session's requests since `from` told. */
@@ -102,7 +109,7 @@ describe.skipIf(!forkRuns)("the first turn after a cell was lost", () => {
   const kept = keptScratch(forkRuns, "next-turn-")
 
   it.scopedLive.layer(Platform)(
-    "law: a server that still runs as the next one starts leaves each session one turn, whose first request has the notice and the letter",
+    "law: a server that still runs as the next one starts keeps the sessions it claimed: the next one gives them no turn until it is gone, then each session has had one turn, whose first request has the letter and says truly whether its command runs",
     () =>
       Effect.gen(function* () {
         const { client: first, overlapped, waitingChild, hold, release, start, since, asked, told, lettered, over, ended } = yield* holding(kept.dir("overlap"), false)
@@ -117,19 +124,32 @@ describe.skipIf(!forkRuns)("the first turn after a cell was lost", () => {
         const before = yield* Clock.currentTimeMillis
         const { client, gone } = yield* overlapped
         const all = [...roots, ...cut, ...kids]
-        // The root whose cell awaited the call gets its turn for the letter, once the host had its time: that may come later.
-        yield* Effect.forEach(all.filter(({ mark }) => mark !== "OPEN AWAITS:"), ({ mark }) => asked(mark, before))
+        const claimed = [...cut, ...kids]
+        // When a root the old server claims no more (its turn is over, its cell runs on) gets its turn is no part of this law.
+        const resumed = Effect.map(Effect.forEach(claimed, ({ mark }) => Effect.map(since(mark, before), (requests) => requests.map(() => mark))), (marks) => marks.flat())
+        expect(yield* until(resumed, (marks) => marks.length > 0, "no turn beside the old server", 60_000).pipe(Effect.timeoutOption(BESIDE))).toEqual(Option.none())
         yield* gone
+        yield* Effect.forEach(claimed, ({ mark }) => asked(mark, before))
         yield* Effect.forEach(all, ({ id }) => lettered(id))
         yield* Effect.forEach(all, ({ mark }) => release(mark))
         yield* Effect.forEach([...roots, ...cut], ({ id }) => over(id))
         yield* Effect.forEach(parents, ({ id }) => ended(id).pipe(Effect.andThen(Effect.promise(() => client.experimental.session.wait({ sessionID: id })))))
-        const turns = Object.fromEntries(yield* Effect.forEach(all, (session) => Effect.map(told(client, session, before, "running"), (requests) => [session.mark, requests] as const)))
-        // The host tells a subagent no shell its own call awaited: the letter alone tells both.
-        expect(turns).toEqual({ "OPEN AWAITS:": [[1, 1]], "OPEN WAITS:": [[1, 1]], "CUT AWAITS:": [[1, 1]], "CUT WAITS:": [[1, 1]], "KID AWAITS:": [[1, 0]], "KID WAITS:": [[1, 1]] })
-        // The command ran on as each was told: none is offered a second run of it, or promised its end.
-        for (const { mark } of all) expect(count((yield* since(mark, before)).join(), UNTRUE)).toBe(0)
-        for (const mark of ["OPEN AWAITS:", "CUT AWAITS:"]) expect((yield* since(mark, before)).join()).toContain(LAST)
+        // In each request: the letters, the notices of a command that runs on, and those of one that is gone.
+        const turns = Object.fromEntries(
+          yield* Effect.forEach(all, (session) =>
+            Effect.gen(function* () {
+              const cancelled = yield* told(client, session, before, "cancelled")
+              return [session.mark, (yield* told(client, session, before, "running")).map((seen, at) => [...seen, cancelled[at]?.[1]])] as const
+            }),
+          ),
+        )
+        // The old server's commands end with it. What a claimed session awaited is told gone by the letter alone.
+        expect(turns).toEqual({ "OPEN AWAITS:": [[1, 1, 0]], "OPEN WAITS:": [[1, 1, 0]], "CUT AWAITS:": [[1, 0, 0]], "CUT WAITS:": [[1, 0, 1]], "KID AWAITS:": [[1, 0, 0]], "KID WAITS:": [[1, 0, 1]] })
+        for (const { mark } of claimed) expect(count((yield* since(mark, before)).join(), RUNS)).toBe(0)
+        for (const mark of ["CUT AWAITS:", "KID AWAITS:"]) expect((yield* since(mark, before)).join()).toContain(GONE)
+        // The roots' commands ran on as each notice was written: neither is offered a second run of it, or promised its end.
+        for (const { mark } of roots) expect(count((yield* since(mark, before)).join(), UNTRUE)).toBe(0)
+        expect((yield* since("OPEN AWAITS:", before)).join()).toContain(LAST)
       }),
     hangGuard("fork-session"),
   )
