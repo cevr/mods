@@ -14,11 +14,17 @@ import { hangGuard } from "../tests/hang-guard.ts"
 
 const FILE = "sim-tui/boot-fail.test.tsx"
 const BOOT: App.BootOptions = { file: FILE, plugins: ["cmd/prime"], width: 100, height: 30 }
+// Settled: 3 of its 12 cores busy, between any two reads too.
+const reads = { at: 0 }
+const settled: Effect.Effect<App.HostRead> = Effect.sync(() => {
+  reads.at += 1_000
+  return { load: 3, cores: 12, busyMs: 3 * reads.at, totalMs: 12 * reads.at }
+})
 const model: Model = ({ step }) => [[text("Done.")]][step] ?? []
 
 effectTest(
   "a boot past its CPU on a settled host fails, saying so, and closes its app: no route plugin's navigate is left for the next boot",
-  Effect.flip(App.bootWithin(BOOT, 0, Effect.succeed({ load: 3, cores: 12 }))).pipe(
+  Effect.flip(App.bootWithin(BOOT, 0, settled)).pipe(
     Effect.map((error) => {
       expect(error.message).toContain("past the 0 ms of CPU a boot has")
       expect(Option.isNone(router().navigate)).toBe(true)

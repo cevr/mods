@@ -25,6 +25,8 @@
 //   passes and the boot said the route plugin never loaded.
 // - The boot's CPU time is judged only on a settled host (sim/seed.ts
 //   `cpuVerdict`); past its limit on a loaded one it is reported, not judged.
+//   The host's load is the 1-minute average or the cores busy through the boot,
+//   the higher (`loadThrough`): the average lags a suite that just started.
 // Warm the root Effect test adapter before the fork TUI locks its plugin runtime to its own Effect copy.
 import "effect-bun-test"
 import "@opentui/solid/preload"
@@ -32,6 +34,7 @@ import "@opentui/solid/preload"
 import * as ScratchHome from "./scratch-home.ts"
 import "@opencode-tui/test/preload.ts"
 import { jest } from "bun:test"
+import { cpus } from "node:os"
 import * as NodeServices from "@effect/platform-node/NodeServices"
 import { Clock, Config, ConfigProvider, Console, Data, Effect, Fiber, FileSystem, Option, Path, Scheduler, Schema } from "effect"
 import { createAppFixture } from "@opencode-tui/test/fixture/app.ts"
@@ -242,6 +245,30 @@ const cpuNow = () => {
   const usage = process.cpuUsage()
   return (usage.user + usage.system) / 1_000
 }
+
+/** The host as a boot reads it, at its start and its end: its load, and the time its cores have spent busy and in all, summed, in milliseconds. */
+export interface HostRead extends SeedHostLoad {
+  readonly busyMs: number
+  readonly totalMs: number
+}
+
+/** This host now. */
+const hostRead: Effect.Effect<HostRead> = Effect.gen(function* () {
+  const load = yield* seedHostLoad
+  const times = cpus().map((core) => core.times)
+  const totalMs = times.reduce((sum, each) => sum + each.user + each.nice + each.sys + each.irq + each.idle, 0)
+  return { ...load, busyMs: totalMs - times.reduce((sum, each) => sum + each.idle, 0), totalMs }
+})
+
+/** The cores of the host that were busy from `before` to `after`. */
+const busyCores = (before: HostRead, after: HostRead) => (after.cores * (after.busyMs - before.busyMs)) / Math.max(1, after.totalMs - before.totalMs)
+
+/**
+ * The host's load through a boot: the highest of the 1-minute average at each end and the cores busy between them. The
+ * average alone called a host settled whose cores were all taken: it closes a twelfth of the gap in 5 s, so a boot of
+ * 2 s beside a suite that had just started took 4.2-4.5 s of CPU at load 8.0-8.5 on 12 cores (2.9 s alone).
+ */
+const loadThrough = (before: HostRead, after: HostRead): SeedHostLoad => ({ load: Math.max(before.load, after.load, busyCores(before, after)), cores: after.cores })
 
 /** Something a wait waits on (`within`): what its failure says when it is not done, and whether it is. */
 export interface Waited {
@@ -623,8 +650,8 @@ const navigateTo = (sessionID: string) =>
     onSome: (navigate) => Effect.sync(() => navigate(sessionID)),
   })
 
-const start = Effect.fn("SimTui.start")(function* (options: BootOptions, limitMs: number, hostLoad: Effect.Effect<SeedHostLoad>) {
-  const before = yield* hostLoad
+const start = Effect.fn("SimTui.start")(function* (options: BootOptions, limitMs: number, hostNow: Effect.Effect<HostRead>) {
+  const before = yield* hostNow
   yield* ScratchHome.restore
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
@@ -739,11 +766,10 @@ const start = Effect.fn("SimTui.start")(function* (options: BootOptions, limitMs
     yield* settleOn(app)
     const took = (yield* realNow) - began
     const used = cpuNow() - cpu
-    const after = yield* hostLoad
-    // The highest of the two reads: the 1-minute load lags the host's, either way.
-    const read: SeedHostLoad = { load: Math.max(before.load, after.load), cores: after.cores }
+    const after = yield* hostNow
+    const read = loadThrough(before, after)
     yield* Console.log(
-      `sim-tui boot ${options.file}: cpu ${Math.round(used)} ms of its ${limitMs}, ${passes} passes to load, wall ${Math.round(took)} ms (reported, not judged; load ${before.load.toFixed(1)} at the start, ${after.load.toFixed(1)} at the end, ${after.cores} cores)`,
+      `sim-tui boot ${options.file}: cpu ${Math.round(used)} ms of its ${limitMs}, ${passes} passes to load, wall ${Math.round(took)} ms (reported, not judged; load ${before.load.toFixed(1)} at the start, ${after.load.toFixed(1)} at the end, ${busyCores(before, after).toFixed(1)} of ${after.cores} cores busy through it)`,
     )
     jest.setSystemTime(wall + took)
     const verdict = SeedCpuVerdict(used, limitMs, read.load, read.cores)
@@ -778,7 +804,7 @@ export const boot = (options: BootOptions) => bootWithin(options, BOOT_LIMIT_MS)
  * host's: for the harness's own tests of a boot past its check (sim-tui/boot-fail.test.tsx, boot-loaded.test.tsx),
  * never a file's way to more time.
  */
-export const bootWithin = (options: BootOptions, limitMs: number, host: Effect.Effect<SeedHostLoad> = seedHostLoad) =>
+export const bootWithin = (options: BootOptions, limitMs: number, host: Effect.Effect<HostRead> = hostRead) =>
   Effect.gen(function* () {
     const found = harness.booted.pipe(Option.filter((app) => app.options.file === options.file))
     if (Option.isSome(found)) return found.value
