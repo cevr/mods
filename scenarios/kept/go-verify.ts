@@ -335,9 +335,13 @@ export const goOthersRestart: Scenario = {
     const server = yield* (yield* Scratch).server
     const now = yield* Clock.currentTimeMillis
     const later = { weekly: meter(10, now + 4 * DAY), monthly: meter(5, now + 20 * DAY) }
-    const signed = yield* setup(server, { rolling: { status: "rate-limited", percent: 100, resetsAt: now + 20 * MINUTE }, ...later })
+    // This reset comes before the one set below, as a real window's never moves earlier: the pool keeps a refusal's end
+    // across restarts, so one 20 minutes away held the 5 past the reopening when a server recorded it first.
+    const signed = yield* setup(server, { rolling: { status: "rate-limited", percent: 100, resetsAt: now + 60_000 }, ...later })
     const knobs = yield* server.knobs
     const plainStops = yield* Effect.forEach([1, 2], () => Effect.flatMap(termStop(server), (stop) => Effect.as(server.restart(knobs), { ...stop, held: false })))
+    // The hold is on record before the meter changes, every time.
+    yield* until(server.logs, (text) => text.includes("held acct:"), 30_000)
     const parent = yield* session(server)
     const anthropic = Option.getOrElse(yield* cell(server, parent, printed("GOA", `tools.subagent({ agent: "worker", model: "anthropic/claude-opus-sim", description: "anthropic while go limited (lane: ${server.project})", prompt: "verify: say ANTH_GO_RAN" }).then((h) => h.sessionID + " " + (h.observation?.phase?._tag ?? "none"))`), "GOA"), () => "")
     const anthropicRan = yield* allReported(server, parent, [found(/ses_[A-Za-z0-9]+/u, anthropic)], 90_000)
