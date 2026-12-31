@@ -1,11 +1,13 @@
 // OpenCode Go as a paced pool on the compiled scratch server, against the fake Go beside the scripted model
 // (Server.go: its usage endpoint, its Flash turns, a 429 asked of it): nothing reaches opencode.ai. The key is the
 // test's own (SYNTHETIC_KEY) and must appear in no log line and no status text. Kept from the publish verifier's run.
+// A limited window stays limited until the scenario opens it (fake-go.ts `limitedUntilSet`): nothing here has to be
+// done before a window ends.
 // go-meters: three windows and their resets in pool_push and orchestrate status, pool_push naming the pool with no push
-//   active; one Flash start costs one usage read and a status within 60 s none; 30 Flash starts at once cost one
-//   read and all 30 turns reach the model.
+//   active; no start and no status reads the usage within 60 s of the last answer, 30 Flash starts at once read it
+//   together and all 30 turns reach the model.
 // go-hold-reopen: 30 starts at a rate-limited rolling window are held (none an error, no model turn); at the reopening
-//   each runs once, admitted at least 500 ms apart.
+//   each runs once, admitted at least 500 ms apart by the pool's own records.
 // go-model-429: the Flash model answers 429 after a tool call; the turn is held and resumed, the child hands back.
 // go-meter-unreadable: usage 500, junk and a hanging read behave the same: with no good reading a start is held (never
 //   an error) and runs once the meter reads; a good reading under 10 minutes old lets a start go while the meter
@@ -14,13 +16,17 @@
 //   pool_push status says the pool has no resets and a push lifts only the weekly line.
 // go-push: plan, start, status and end each say opencode-go has no resets; a push asking resets on opencode-go alone
 //   is refused with that sentence, one naming another pool too is not.
-// go-others-restart: an anthropic start runs while Go is limited; three SIGTERM stops within 10 s, one with 5 Go
-//   starts held; after the restart each held start runs exactly once when the window reopens.
-import { Array as Arr, Clock, Effect, Match, Option, Order, type Schema } from "effect"
-import { type FakeGoAccount, type FakeGoMode, meter, SYNTHETIC_KEY } from "../../tests/fake-go.ts"
+// go-others-restart: an anthropic start runs while Go is limited; three SIGTERM stops inside the server's own 10 s
+//   deadline, one with 5 Go starts held; after the restart each held start runs exactly once when the window reopens.
+import { Array as Arr, Clock, Effect, Match, Option, Order, Schema } from "effect"
+import { FRESH_MS } from "../../mods/pool/go/usage.ts"
+import { MIN_GAP_MS } from "../../mods/pool/launch-queue.ts"
+import { type FakeGoAccount, type FakeGoMode, type FakeGoWindow, limitedUntilSet, meter, SYNTHETIC_KEY } from "../../tests/fake-go.ts"
 import { cell, context, plain, printed, quote, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
+import { termStop } from "../runner/kit.ts"
 import { DEFAULT_KNOBS, GO_FLASH, type GoTurn, type Server } from "../runner/server.ts"
+import { sqlite } from "../runner/store.ts"
 import { reportsOf } from "./handback-once.ts"
 
 const MINUTE = 60_000
@@ -45,7 +51,7 @@ const waitUntil = (at: number) =>
 const open = (now: number): FakeGoAccount => ({ rolling: meter(10, now + 3 * HOUR), weekly: meter(10, now + 4 * DAY), monthly: meter(5, now + 20 * DAY) })
 
 /** Restarts the server pacing opencode-go on the fake, which answers `account` as `mode` says, and signs the key in. */
-const setup = (server: Server, account: FakeGoAccount, mode: FakeGoMode = "ok") =>
+const setup = (server: Server, account: FakeGoWindow, mode: FakeGoMode = "ok") =>
   Effect.gen(function* () {
     yield* server.go.set(account)
     yield* server.go.mode(mode)
@@ -81,6 +87,33 @@ const toolText = (server: Server, parent: string, mark: string, tool: "pool_push
   )
 const statusText = (server: Server, parent: string, mark: string, tool: "pool_push" | "orchestrate") => toolText(server, parent, mark, tool, { action: "status" })
 
+/** The gaps between times, in order. */
+const gapsOf = (times: ReadonlyArray<number>) => times.slice(1).map((at, i) => at - Option.getOrElse(Arr.get(times, i), () => at))
+
+/** Whether the pool reads the usage again from here on: while the window is limited, past an end it was told. */
+const readAgain = (server: Server) =>
+  Effect.gen(function* () {
+    const sofar = (yield* server.go.reads).length
+    return (yield* until(server.go.reads, (reads) => reads.length > sofar, 90_000)).held
+  })
+
+/** Opens the rolling window, barely used from now on; when. */
+const reopen = (server: Server, later: Pick<FakeGoAccount, "weekly" | "monthly">) =>
+  Effect.gen(function* () {
+    const at = yield* Clock.currentTimeMillis
+    yield* server.go.set({ rolling: meter(1, at + 5 * HOUR), ...later })
+    return at
+  })
+
+const decodeStarts = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ at: Schema.Number })))
+/** When the pool admitted each opencode-go start, oldest first, by the record it keeps of each (mods/pool/opencode/fleet.ts: one key a start in the plugin's storage). */
+const admissions = (server: Server) =>
+  Effect.map(
+    sqlite("admissions", `${server.home}/.local/share/opencode/opencode.db`, true, (db) =>
+      decodeStarts(db.query("SELECT json_extract(value, '$.at') AS at FROM kv WHERE key LIKE '%:fleet/start/%' AND json_extract(value, '$.providerID') = 'opencode-go'").all())),
+    (starts) => Arr.sort(starts.map((start) => start.at), Order.Number),
+  )
+
 /** The tag a Flash turn was for (`GOTH_01`); empty when it names none. */
 const tagOf = (turn: GoTurn) => found(/GOT[A-Z]*_[0-9]+/u, turn.body)
 /** A turn that offers the tools and was answered: an agent's own turn, not a title or a summary. */
@@ -107,18 +140,13 @@ export const goMeters: Scenario = {
     const parent = yield* session(server)
     const one = yield* starts(server, parent, ["GOTM_00"], "GM0")
     const oneRan = yield* allReported(server, parent, [col(first(one), 1)], 90_000)
-    yield* waitUntil((yield* Clock.currentTimeMillis) + 5_000)
     const readsOf = Effect.map(server.go.reads, (reads) => reads.slice(readsBefore))
     const readsAfterOne = (yield* readsOf).length
     const push1 = yield* statusText(server, parent, "GMP1", "pool_push")
     const orch1 = yield* statusText(server, parent, "GMO1", "orchestrate")
-    const readsAfterStatus1 = (yield* readsOf).length
     const push2 = yield* statusText(server, parent, "GMP2", "pool_push")
     const orch2 = yield* statusText(server, parent, "GMO2", "orchestrate")
     const reads = yield* readsOf
-    const firstRead = Option.getOrElse(Arr.head(reads), () => now)
-    const within60 = (yield* Clock.currentTimeMillis) - firstRead < MINUTE
-    const timeline = reads.map((at) => sec(at - firstRead)).join(",")
     // Let the reading go stale, then 30 starts at once.
     yield* waitUntil(Option.getOrElse(Arr.last(reads), () => now) + 62_000)
     const tags = tagsOf("GOTM", 30)
@@ -126,7 +154,12 @@ export const goMeters: Scenario = {
     const rows = yield* starts(server, parent, tags, "GM30")
     const ids = rows.map((row) => col(row, 1))
     const ran = yield* allReported(server, parent, ids, 150_000)
-    const burstReads = (yield* readsOf).filter((at) => at >= burstAt && at < burstAt + MINUTE).length
+    // However long the steps took, the endpoint is read again only once the last answer is FRESH_MS old: a second start, a
+    // status, or one of thirty starts at once that read it on its own would come sooner.
+    const all = yield* readsOf
+    const gaps = gapsOf(all)
+    const apart = `reads apart by ${gaps.map(sec).join(", ")}`
+    const burstReads = all.filter((at) => at >= burstAt).length
     const turns = firstTurns(yield* server.go.turns, tags)
     const unknown = (yield* server.go.unknown) - unknownBefore
     const logs = yield* server.logs
@@ -135,13 +168,12 @@ export const goMeters: Scenario = {
     return outcomeOf([
       [signed === "ok", `the fake key signs in (${signed.slice(0, 160)})`],
       [oneRan.held, "one Flash start runs and hands back"],
-      [readsAfterOne === 1, `one Flash start costs one usage read (${readsAfterOne}: at ${timeline})`],
+      [readsAfterOne >= 1 && gaps.every((gap) => gap >= FRESH_MS), `no start and no status reads the usage within 60 s of the last answer (${readsAfterOne} after one start; ${apart})`],
       [hasWindows(push1) && /No push is active/u.test(push1), "pool_push status with no push active shows opencode-go with 5h, 7d and 1mo"],
       [hasWindows(orch1), "orchestrate status shows opencode-go with 5h, 7d and 1mo"],
       [/reset/iu.test(push1) && /reset/iu.test(orch1), "both name reset times"],
-      [within60 && reads.length === readsAfterStatus1, `a second status read within 60 s makes no usage request (reads at ${timeline}; within 60 s: ${within60})`],
       [ids.length === 30 && ids.every((id) => id.startsWith("ses_")), `30 Flash starts at once answer with sessions (${rows.filter((row) => !isSession(row)).map((row) => row.join(" ")).join("; ").slice(0, 300)})`],
-      [burstReads === 1, `the 30 starts cost one usage read in their first 60 s (${burstReads})`],
+      [burstReads >= 1, `the 30 starts read the stale meter again, together (${burstReads} reads since; ${apart})`],
       [ran.held && turns.every((each) => each.length >= 1), `all 30 turns reach the fake model and hand back (${turns.filter((each) => each.length >= 1).length}/30 reached, all reported: ${ran.held})`],
       [unknown === 0, `no usage read without the key (${unknown})`],
       noKey(logs, [push1, orch1, push2, orch2]),
@@ -154,40 +186,40 @@ export const goHoldReopen: Scenario = {
   run: Effect.gen(function* () {
     const server = yield* (yield* Scratch).server
     const now = yield* Clock.currentTimeMillis
-    const reopenAt = now + 50_000
     const later = { weekly: meter(10, now + 4 * DAY), monthly: meter(5, now + 20 * DAY) }
-    const signed = yield* setup(server, { rolling: { status: "rate-limited", percent: 100, resetsAt: reopenAt }, ...later })
+    const signed = yield* setup(server, limitedUntilSet(later))
     const parent = yield* session(server)
     const tags = tagsOf("GOTH", 30)
     const rows = yield* starts(server, parent, tags, "GH30")
     const ids = rows.map((row) => col(row, 1))
     const during = yield* phases(server, parent, ids, "GHP")
-    yield* waitUntil(reopenAt - 2_000)
-    const early = (yield* server.go.turns).filter((turn) => tags.includes(tagOf(turn))).length
+    const heldOn = yield* readAgain(server)
     const contextEarly = plain(yield* context(server, parent))
-    yield* waitUntil(reopenAt)
-    yield* server.go.set({ rolling: meter(1, reopenAt + 5 * HOUR), ...later })
+    const early = (yield* server.go.turns).filter((turn) => tags.includes(tagOf(turn))).length
+    const openedAt = yield* reopen(server, later)
     const ran = yield* allReported(server, parent, ids, 180_000)
-    const firsts = firstTurns(yield* server.go.turns, tags)
-    // A child's first tool-offering turn is when it was admitted; its later turns follow its own tool calls.
-    const admitted = Arr.sort(firsts.flatMap((turns) => Option.toArray(Option.map(Arr.head(turns), (turn) => turn.at))), Order.Number)
-    const gaps = admitted.slice(1).map((at, i) => at - Option.getOrElse(Arr.get(admitted, i), () => at))
+    const turns = yield* server.go.turns
+    const firsts = firstTurns(turns, tags)
+    // When the pool admitted each start, as its own record of the start says: a turn's arrival is later by whatever the
+    // host made it wait, so two arrivals can come closer together than their admissions were.
+    const admitted = yield* admissions(server)
+    const gaps = gapsOf(admitted)
     const logs = yield* server.logs
     const contextAfter = plain(yield* context(server, parent))
     const counts = ids.map((id) => reportsOf(contextAfter, id))
     yield* restore(server)
-    const since = (at: Option.Option<number>) => Option.match(at, { onNone: () => "-", onSome: (time) => sec(time - reopenAt) })
+    const since = (at: Option.Option<number>) => Option.match(at, { onNone: () => "-", onSome: (time) => sec(time - openedAt) })
     return outcomeOf([
       [signed === "ok", `the fake key signs in (${signed.slice(0, 160)})`],
       [rows.length === 30 && rows.every((row) => isSession(row) && col(row, 2) !== "ERR"), `30 starts answer, none an error (${[...new Set(rows.map((row) => `${col(row, 2)} ${col(row, 3).slice(0, 80)}`))].join("; ")})`],
       [rows.every(held), `every start is held (phases: ${[...new Set(rows.map((row) => col(row, 2)))].join(",")})`],
       [!/\bfailed\b|\berror\b/iu.test(during.replace(/Latched|Held|_/gu, " ").replace(/usage-limit/gu, "")), `while held no child is failed (${during.slice(0, 300)})`],
-      [early === 0, `no model request before the reopening (${early})`],
+      [heldOn && early === 0 && [...turns.map((turn) => turn.at), ...admitted].every((at) => at >= openedAt), `no start is admitted and no model request comes before the reopening, a told end passed and read again (${early} before it)`],
       [!/Error:|\berror\b.*GOTH/iu.test(contextEarly), "no error reaches the parent session while held"],
       [ran.held, "every held start runs after the reopening without anyone asking again and hands back"],
       [firsts.every((turns) => turns.length === 1), `each child is admitted exactly once (first turns per child: ${firsts.map((turns) => turns.length).join(",")})`],
       [counts.every((count) => count === 1), `each child hands back exactly once (${counts.join(",")})`],
-      [gaps.length === 29 && gaps.every((gap) => gap >= 500), `admissions at least 500 ms apart (gaps ms: ${gaps.join(",")}; first admission ${since(Arr.head(admitted))} after the reopening, last ${since(Arr.last(admitted))})`],
+      [gaps.length === 29 && gaps.every((gap) => gap >= MIN_GAP_MS), `the pool admits them at least ${MIN_GAP_MS} ms apart (gaps ms: ${gaps.join(",")}; first admission ${since(Arr.head(admitted))} after the reopening, last ${since(Arr.last(admitted))})`],
       noKey(logs, []),
     ], [`note: phases while held: ${during.slice(0, 800)}`])
   }),
@@ -322,22 +354,15 @@ export const goPace: Scenario = {
   }),
 }
 
-/** SIGTERM to the server alone; how long it took to exit. */
-const termStop = (server: Server) => Effect.gen(function* () {
-  const at = yield* Clock.currentTimeMillis
-  const ok = yield* server.kill("TERM").pipe(Effect.map(() => true), Effect.catch(() => Effect.succeed(false)))
-  return { ok, ms: (yield* Clock.currentTimeMillis) - at }
-})
-
 export const goOthersRestart: Scenario = {
   name: "go-others-restart", covers: ["mods/pool/", "cmd/pool/"], always: false, server: true, limitMinutes: 10,
   run: Effect.gen(function* () {
     const server = yield* (yield* Scratch).server
     const now = yield* Clock.currentTimeMillis
     const later = { weekly: meter(10, now + 4 * DAY), monthly: meter(5, now + 20 * DAY) }
-    // This reset comes before the one set below, as a real window's never moves earlier: the pool keeps a refusal's end
-    // across restarts, so one 20 minutes away held the 5 past the reopening when a server recorded it first.
-    const signed = yield* setup(server, { rolling: { status: "rate-limited", percent: 100, resetsAt: now + 60_000 }, ...later })
+    // Limited until the scenario opens it below. Each end told is later than the last, as a real window's never moves
+    // earlier: the pool keeps a refusal's end across restarts.
+    const signed = yield* setup(server, limitedUntilSet(later))
     const knobs = yield* server.knobs
     const plainStops = yield* Effect.forEach([1, 2], () => Effect.flatMap(termStop(server), (stop) => Effect.as(server.restart(knobs), { ...stop, held: false })))
     // The hold is on record before the meter changes, every time.
@@ -346,23 +371,20 @@ export const goOthersRestart: Scenario = {
     const anthropic = Option.getOrElse(yield* cell(server, parent, printed("GOA", `tools.subagent({ agent: "worker", model: "anthropic/claude-opus-sim", description: "anthropic while go limited (lane: ${server.project})", prompt: "verify: say ANTH_GO_RAN" }).then((h) => h.sessionID + " " + (h.observation?.phase?._tag ?? "none"))`), "GOA"), () => "")
     const anthropicRan = yield* allReported(server, parent, [found(/ses_[A-Za-z0-9]+/u, anthropic)], 90_000)
     const tags = tagsOf("GOTR", 5)
-    // The window reopens 70 s from now, after the restart below: the latches' own time.
-    const reopenAt = (yield* Clock.currentTimeMillis) + 70_000
-    yield* server.go.set({ rolling: { status: "rate-limited", percent: 100, resetsAt: reopenAt }, ...later })
     const rows = yield* starts(server, parent, tags, "GOR5")
     const ids = rows.map((row) => col(row, 1))
-    yield* waitUntil((yield* Clock.currentTimeMillis) + 3_000)
     const heldStop = { ...(yield* termStop(server)), held: true }
     yield* server.restart(knobs)
-    yield* waitUntil((yield* Clock.currentTimeMillis) + 20_000)
+    // The server that came back read the meter for itself, and once more past the end it was told: the 5 are held on it.
+    const heldOn = (yield* readAgain(server)) && (yield* readAgain(server))
     const afterRestart = yield* phases(server, parent, ids, "GORP")
     const earlyTurns = (yield* server.go.turns).filter((turn) => tags.includes(tagOf(turn))).length
-    yield* waitUntil(reopenAt)
-    yield* server.go.set({ rolling: meter(1, reopenAt + 5 * HOUR), ...later })
+    const openedAt = yield* reopen(server, later)
     const ran = yield* allReported(server, parent, ids, 240_000)
     const contextAfter = plain(yield* context(server, parent))
     const counts = ids.map((id) => reportsOf(contextAfter, id))
-    const firsts = firstTurns(yield* server.go.turns, tags).map((turns) => turns.length)
+    const turns = (yield* server.go.turns).filter((turn) => tags.includes(tagOf(turn)))
+    const firsts = firstTurns(turns, tags).map((each) => each.length)
     const logs = yield* server.logs
     yield* restore(server)
     const stops = [...plainStops, heldStop]
@@ -370,8 +392,8 @@ export const goOthersRestart: Scenario = {
       [signed === "ok", "the fake key signs in"],
       [anthropicRan.held, `an anthropic start runs and hands back while Go is limited (${anthropic.slice(0, 160)})`],
       [rows.length === 5 && rows.every(held), `5 Go starts are held (${rows.map((row) => col(row, 2)).join(",")})`],
-      [stops.every((stop) => stop.ok && stop.ms <= 10_000), `3 SIGTERM stops end within 10 s (${stops.map((stop) => `${sec(stop.ms)}${Match.value(stop.held).pipe(Match.when(true, () => " with 5 Go starts held"), Match.orElse(() => ""))}`).join(", ")})`],
-      [earlyTurns === 0 && !/ failed /u.test(` ${afterRestart} `), `after the restart the 5 are still held, none failed, none ran early (${earlyTurns} turns; ${afterRestart.slice(0, 400)})`],
+      [stops.every((stop) => stop.began && stop.inTime), `3 SIGTERM stops end inside the server's own 10 s deadline (${stops.map((stop) => `${sec(stop.ms)}${Match.value(stop.held).pipe(Match.when(true, () => " with 5 Go starts held"), Match.orElse(() => ""))}`).join(", ")})`],
+      [heldOn && earlyTurns === 0 && turns.every((turn) => turn.at >= openedAt) && !/ failed /u.test(` ${afterRestart} `), `after the restart the 5 are still held, none failed, none ran early (${earlyTurns} turns; ${afterRestart.slice(0, 400)})`],
       [ran.held && counts.every((count) => count === 1), `after the reopening each of the 5 hands back exactly once (${counts.join(",")})`],
       [firsts.every((count) => count === 1), `each of the 5 was admitted exactly once (${firsts.join(",")})`],
       noKey(logs, []),

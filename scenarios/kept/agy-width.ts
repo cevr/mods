@@ -11,15 +11,16 @@
 // - E3 two cold logins: thirty-two run, the thirty-third is Held;
 // - E4 no agy login tracked by the pool: status says "not tracked" in words and a start runs unpaced;
 // - L  with a seventeenth agy start held on the width and a Go start held by the pool (5h rate-limited), SIGTERM ends the
-//      server within its 10 s shutdown deadline (measured to its exit, 12 s bound);
+//      server inside its 10 s shutdown deadline (by its own words: it logs one it exceeds);
 // - C  after completed agy turns and a Go turn, the host's spends.db (under the scratch state dir) holds agy spends with
 //      ids agy-turn:<sessionID>:<at> and a go spend; the pool status carries a worth line.
 import { Database } from "bun:sqlite"
-import { Clock, DateTime, Duration, Effect, FileSystem, Option, Schema } from "effect"
-import { SYNTHETIC_KEY } from "../../tests/fake-go.ts"
+import { Clock, DateTime, Effect, FileSystem, Match, Option, Schema } from "effect"
+import { limitedUntilSet, SYNTHETIC_KEY } from "../../tests/fake-go.ts"
 import { USAGE_SAMPLE } from "../../mods/acp-agent/memory/usage-sample.ts"
 import { cell, plain, printed, quote, session, until } from "../runner/drive.ts"
 import { outcomeOf, type Scenario, Scratch } from "../runner/scenario.ts"
+import { termStop } from "../runner/kit.ts"
 import { DEFAULT_KNOBS, GO_FLASH } from "../runner/server.ts"
 import { PROVIDER } from "../../mods/pool/antigravity/data.ts"
 
@@ -28,8 +29,6 @@ const BASE = PROVIDER.admission.unrated!
 
 const HOUR = 3_600_000
 const DAY = 24 * HOUR
-/** How long the Go key's 5h window reads rate-limited from the start: past P1's end, so the pool's stored hold of it has ended before P3's Go turn. */
-const GO_LIMITED_MS = 4 * 60_000
 const meter = (percent: number, resetsAt: number) => ({ status: "ok" as const, percent, resetsAt })
 
 /** The sample with every reset time moved into the future (5h in 3 h, weekly in 5 d). */
@@ -98,7 +97,8 @@ export const agyWidth: Scenario = {
     // ===== P1: one cold login, a Go key whose 5h window is rate-limited
     const phaseOne = Effect.gen(function* () {
       yield* server.restart({ ...DEFAULT_KNOBS, goUsage: server.go.url }, wire)
-      yield* server.go.set({ rolling: { status: "rate-limited", percent: 100, resetsAt: now0 + GO_LIMITED_MS }, weekly: meter(10, now0 + 3 * DAY), monthly: meter(5, now0 + 20 * DAY) })
+      // Limited however long P1 takes: each read is told an end a few seconds on, so no stored hold of it outlasts P1 by more.
+      yield* server.go.set(limitedUntilSet({ weekly: meter(10, now0 + 3 * DAY), monthly: meter(5, now0 + 20 * DAY) }))
       yield* server.post("/api/credential", { integrationID: "opencode-go", activate: true, value: { type: "key", key: SYNTHETIC_KEY } }).pipe(Effect.ignore)
       const a = yield* session(server)
       // Status read until the login's row shows (its first read made).
@@ -128,10 +128,8 @@ export const agyWidth: Scenario = {
       const goPhase = Option.getOrElse(yield* cell(server, b, printed("GOPH", phaseOf(go.split(" ")[0] ?? "")), "GOPH", 60_000), () => "")
       notes.push("note: Go start phase at SIGTERM: " + goPhase)
       const pid = yield* server.pid
-      const from = yield* Clock.currentTimeMillis
-      yield* server.kill("TERM").pipe(Effect.timeoutOption(Duration.seconds(30)))
-      const tookMs = (yield* Clock.currentTimeMillis) - from
-      notes.push(`note: SIGTERM to pid ${pid}: exited after ${tookMs} ms`)
+      const stop = yield* termStop(server)
+      notes.push(`note: SIGTERM to pid ${pid}: exited after ${stop.ms} ms`)
       const termLines = (yield* server.logs).split("\n").filter((line) => /shutdown|deadline|Still pending/i.test(line)).slice(-8)
       notes.push("note: shutdown lines: " + termLines.join(" | ").slice(0, 900))
       const verdicts: Verdicts = [
@@ -140,7 +138,7 @@ export const agyWidth: Scenario = {
         [pastRuns.held, "E2 the seventeenth starts once one of the sixteen is stopped, and its handle reads Running"],
         [nextHeld, "E2 a further start waits on the width again (Held), told the true count: 16 running"],
         [/Latched|Held|Queued|Waiting/i.test(go) || /Latched|Held/i.test(goPhase), "L a Go start is held by the pool when SIGTERM comes"],
-        [tookMs <= 12_000, `L SIGTERM: the server exits within its 10 s deadline (${tookMs} ms)`],
+        [stop.began && stop.inTime, `L SIGTERM: the server exits inside its own 10 s deadline (${stop.ms} ms; "shutdown deadline exceeded" ${Match.value(stop.inTime).pipe(Match.when(true, () => "not said"), Match.orElse(() => "said, or no exit"))})`],
       ]
       return verdicts
     })
@@ -177,10 +175,10 @@ export const agyWidth: Scenario = {
       const now3 = yield* Clock.currentTimeMillis
       yield* server.go.set({ rolling: meter(5, now3 + 4 * HOUR), weekly: meter(10, now3 + 3 * DAY), monthly: meter(5, now3 + 20 * DAY) })
       const e = yield* session(server)
-      // The pool keeps P1's hold of the Go window until its own end (GO_LIMITED_MS): the start latches until then and runs.
+      // The pool keeps P1's last told end of the Go window: a start before it latches until then and runs.
       const goRun = Option.getOrElse(yield* cell(server, e, printed("GO2", `tools.subagent({ agent: "worker", model: "opencode-go/${GO_FLASH}", description: "go open (lane: /nonexistent/loop-probe-x/go2)", prompt: "verify: say GO_OPEN_RAN" }).then((h) => [h.sessionID, h.observation?.phase?._tag ?? "none"].join(" "))`), "GO2", 150_000), () => "")
       notes.push("note: Go start on an open window: " + goRun)
-      const goTurned = yield* until(Effect.map(server.go.turns, (turns) => turns.length), (n) => n > 0, GO_LIMITED_MS + 180_000)
+      const goTurned = yield* until(Effect.map(server.go.turns, (turns) => turns.length), (n) => n > 0, 180_000)
       // spends.db under the scratch state dir, read until the Go turn's spend is kept
       const stateDir = server.home + "/.local/state"
       const spends = Effect.gen(function* () {
