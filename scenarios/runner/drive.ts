@@ -105,6 +105,15 @@ const decodeKernelPart = Schema.decodeUnknownOption(KernelPart)
 /** A handle letter's metadata: the handles it tells settled. */
 const Letter = Schema.Struct({ source: Schema.Literal("handles"), handles: Schema.Array(Schema.Struct({ id: Schema.String })) })
 const decodeLetter = Schema.decodeUnknownOption(Letter)
+/** What carries a letter: a message, or one result of a digest (several results that came together as one message). */
+interface Lettered {
+  readonly metadata?: Schema.Json
+}
+const Digest = Schema.Struct({ results: Schema.Array(Schema.Struct({ metadata: Schema.optionalKey(Schema.Json) })) })
+const decodeDigest = Schema.decodeUnknownOption(Digest)
+/** The handle letters a message holds: its own, or each one its digest carries. */
+const lettersOf = (item: Lettered): ReadonlyArray<typeof Letter.Type> =>
+  [item, ...Option.toArray(decodeDigest(item.metadata)).flatMap((digest) => digest.results)].flatMap((each) => Option.toArray(decodeLetter(each.metadata)))
 
 /** The handle `mark`'s cell runs on as past its hold, in session text: none before its answer says so. */
 export const keptOf = (text: string, mark: string): Option.Option<string> =>
@@ -118,10 +127,10 @@ export const keptOf = (text: string, mark: string): Option.Option<string> =>
     ),
   )
 
-/** Whether a handle letter in session text tells `handle` settled. */
+/** Whether a handle letter in session text, alone or in a digest, tells `handle` settled. */
 export const lettered = (text: string, handle: string): boolean =>
   Option.exists(decodeContext(text), (session) =>
-    session.data.some((item) => Option.exists(decodeLetter(item.metadata), (letter) => letter.handles.some((told) => told.id === handle))),
+    session.data.some((item) => lettersOf(item).some((letter) => letter.handles.some((told) => told.id === handle))),
   )
 
 /**
