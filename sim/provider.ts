@@ -89,6 +89,8 @@ export interface Options {
   readonly token?: (account: string) => FakeTokenAnswer
   /** Whether the usage endpoint answers an account's read with a 429; it names no end unless `usageRetryAfter` gives one. Default never. */
   readonly usageRefused?: (account: string) => boolean
+  /** Whether the usage endpoint refuses an account's token with a 401 while its model requests are served. Default never. */
+  readonly usageUnauthorized?: (account: string) => boolean
   /** The `retry-after` header a refused usage read answers with, as sent; none names none. Default none. */
   readonly usageRetryAfter?: (account: string) => Option.Option<string>
   /** The reset grants the usage endpoint lists for an account (asked with `?cedar_ember=1`). Default none. */
@@ -371,7 +373,7 @@ export const make = (options: Options, world: Pick<Runtime, "now" | "fork">) => 
 
   const usage = (request: Request, path: string) => {
     const account = accountOf(request)
-    if (account === "") {
+    if (account === "" || options.usageUnauthorized?.(account) === true) {
       record(request, path, account, 401)
       return plainText(errorBody("authentication_error", "invalid token"), 401)
     }

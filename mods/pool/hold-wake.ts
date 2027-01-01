@@ -136,7 +136,7 @@ export interface WakeInput {
   readonly session: SessionRole
   readonly now: number
   readonly answer: Option.Option<Answer>
-  /** A hold was lifted by hand since the last look: a row not yet due is woken now when its request is admitted. */
+  /** A hold was lifted by hand, or a login of the pool changed, since the last look: a row not yet due is woken now when its request is admitted. */
   readonly lifted?: boolean
 }
 
@@ -173,7 +173,7 @@ export const needsCheck = (row: HeldSend, now: number): boolean => Option.exists
 export const decide = (input: WakeInput): Decision => {
   const due = dueAt(input.row)
   if (Option.isNone(due) || (input.session === "root" && !wakesRoot(input.row))) return Decision.cases.Drop.make({})
-  // A lift by hand ends a hold before its time: the row is due then, but only for a request now admitted.
+  // A lift by hand or a new login ends a hold before its time: the row is due then, but only for a request now admitted.
   const liftedOpen = input.lifted === true && Option.exists(input.answer, Answer.guards.Admitted)
   if (input.now < due.value && !liftedOpen) return Decision.cases.Wait.make({})
   if (input.session === "unknown") return Decision.cases.Retry.make({})

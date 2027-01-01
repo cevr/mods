@@ -2121,6 +2121,8 @@ export const make = <R = never,>(
                 const current = yield* loginOf(integrationID).pipe(Effect.orElseSucceed(() => ({ active: false, id: Option.none<string>() })))
                 if (!current.active) lastLogin.delete(integrationID)
                 yield* withPool((pool) => pool.refreshLogins(PoolId.make(integrationID)))
+                // A login the held work never had: what it holds not yet due is asked again now, as after a lift by hand.
+                yield* ringLift
                 yield* Effect.sync(() => wakeBells().forEach((ring) => ring()))
               }).pipe(Effect.ignoreCause)
             }

@@ -5,7 +5,7 @@ import * as Go from "../../sim/go.ts"
 import * as Plugins from "../../sim/plugins.ts"
 import * as Provider from "../../sim/provider.ts"
 import * as World from "../../sim/world.ts"
-import { type Account, type Adapter, ANSWER, BODY_TEXT, DAY, type Received, type Refusal, type Room, type Setup, UNCLASSIFIED_TYPE, worldBench } from "./pool-law.fixture.ts"
+import { type Account, type Adapter, ANSWER, BODY_TEXT, DAY, type Received, refusalHeaders, refusing, type Refusal, type Room, type Setup, UNCLASSIFIED_TYPE, worldBench } from "./pool-law.fixture.ts"
 
 const DIRECTORY = "/scratch/pool-law-go"
 const PROVIDER = "opencode-go"
@@ -55,9 +55,9 @@ const bench = (seed: number, setup: Setup) =>
             const account = accountOf(bearerOf(request))
             const session = Option.match(Arr.last(world.requests()), { onNone: () => "", onSome: (asked) => asked.sessionID })
             for (const known of Option.toArray(account)) received.push({ session, account: known, model: current.model, at: world.now() })
-            const refusal = Option.filter(setup.refusal, (each) => Option.contains(account, each.account) && current.model === MODEL)
+            const refusal = Option.filter(refusing(setup, account, world.now()), () => current.model === MODEL)
             if (Option.isSome(refusal))
-              return Response.json({ type: "error", error: { type: refusal.value.type, message: refusal.value.message } }, { status: refusal.value.status })
+              return Response.json({ type: "error", error: { type: refusal.value.type, message: refusal.value.message } }, { status: refusal.value.status, headers: refusalHeaders(refusal.value, world.now()) })
             return new Response(SERVED)
           }),
       },
@@ -80,6 +80,11 @@ const bench = (seed: number, setup: Setup) =>
           backend.accounts.set(KEYS.b, meters(room))
           world.signIn(PROVIDER, login("b"))
         }),
+      connect: (room) => Effect.suspend(() => {
+        backend.accounts.set(KEYS.b, meters(room))
+        return world.connect(PROVIDER, login("b"))
+      }),
+      refuseUsage: Option.some((account) => Effect.sync(() => void backend.accounts.delete(KEYS[account]))),
       secrets: [...Object.values(KEYS), ...Object.values(LABELS)],
       starting: (model) => void (current.model = model),
     })

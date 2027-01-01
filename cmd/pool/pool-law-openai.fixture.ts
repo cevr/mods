@@ -6,7 +6,7 @@ import * as ChatGPT from "../../sim/chatgpt.ts"
 import * as Plugins from "../../sim/plugins.ts"
 import * as Provider from "../../sim/provider.ts"
 import * as World from "../../sim/world.ts"
-import { type Account, type Adapter, ANSWER, BODY_TEXT, DAY, type Received, type Room, type Setup, UNCLASSIFIED_TYPE, worldBench } from "./pool-law.fixture.ts"
+import { type Account, type Adapter, ANSWER, BODY_TEXT, DAY, type Received, refusalHeaders, refusing, type Room, type Setup, UNCLASSIFIED_TYPE, worldBench } from "./pool-law.fixture.ts"
 
 const DIRECTORY = "/scratch/pool-law-openai"
 const PROVIDER = "openai"
@@ -62,9 +62,9 @@ const bench = (seed: number, setup: Setup) =>
             const account = Option.getOrElse(Arr.findFirst(NAMES, (name) => tokens(name).access === bearerOf(request)), () => ACTIVE)
             const session = Option.match(Arr.last(world.requests()), { onNone: () => "", onSome: (asked) => asked.sessionID })
             received.push({ session, account, model: current.model, at: world.now() })
-            const refusal = Option.filter(setup.refusal, (each) => each.account === account && current.model === MODEL)
+            const refusal = Option.filter(refusing(setup, Option.some(account), world.now()), () => current.model === MODEL)
             if (Option.isSome(refusal))
-              return Response.json({ error: { type: refusal.value.type, code: "model_not_found", message: refusal.value.message } }, { status: refusal.value.status })
+              return Response.json({ error: { type: refusal.value.type, code: "model_not_found", message: refusal.value.message } }, { status: refusal.value.status, headers: refusalHeaders(refusal.value, world.now()) })
             return new Response(SERVED)
           }),
       },
@@ -86,6 +86,11 @@ const bench = (seed: number, setup: Setup) =>
           quota.accounts.set(ACCOUNT_IDS.b, usageOf(tokens("b").access, room))
           world.signIn(PROVIDER, login("b"))
         }),
+      connect: (room) => Effect.suspend(() => {
+        quota.accounts.set(ACCOUNT_IDS.b, usageOf(tokens("b").access, room))
+        return world.connect(PROVIDER, login("b"))
+      }),
+      refuseUsage: Option.some((account) => Effect.sync(() => void quota.accounts.delete(ACCOUNT_IDS[account]))),
       secrets: [...NAMES.flatMap((account) => [tokens(account).access, tokens(account).refresh]), ...Object.values(LABELS)],
       starting: (model) => void (current.model = model),
     })

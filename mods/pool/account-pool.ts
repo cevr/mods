@@ -36,7 +36,7 @@ import {
 import { carryOver, causeOnlyMark, failedUsageReadCause, QuotaReading, RefusalScope, TRACKED_WINDOWS, UsageReadFailure, usageBackoffMs, windowReading } from "./quota.ts"
 import { SIGN_IN_REASON, tryAgainAt } from "./usage-text.ts"
 import { Hold } from "./status.ts"
-import { clampHoldEnd, holdRecheckAt, pendingRecoveryAt, RecoveryAttempt, recoveryDelay, spentWindowCause, spentWindowOf } from "./hold.ts"
+import { clampHoldEnd, eachLoginText, holdRecheckAt, pendingRecoveryAt, RecoveryAttempt, recoveryDelay, spentWindowCause, spentWindowOf } from "./hold.ts"
 
 /** One pool: the integration whose logins it holds (its id). Several providers may share one. */
 export const PoolId = Schema.String.pipe(Schema.brand("PoolId"))
@@ -193,6 +193,8 @@ export class AccountsHeld extends Schema.TaggedError<AccountsHeld>()("AccountsHe
   signIn: Schema.Array(Schema.String),
   /** The model every account refused, when some account is held for it alone: the others serve its other models. */
   model: Schema.optionalKey(Schema.String),
+  /** With `model`, in a pool of several: each login's own hold (`eachLoginText`). */
+  logins: Schema.optionalKey(Schema.String),
   /** The line that says how the owner renews the sign-in (`renewLine`), when the pool knows its provider and host. */
   renew: Schema.optionalKey(Schema.String),
 }) {}
@@ -211,7 +213,7 @@ export const heldMessage = (error: AccountsHeld): string => {
   return Option.match(Option.fromUndefinedOr(error.model), {
     onNone: () => `dotfiles-opencode.pool: all pool accounts are held; ${tryAgainAt(error.retryAt)}`,
     onSome: (model) =>
-      `dotfiles-opencode.pool: every pool account is held or refused ${model} (the provider's refusal of that model; its other models still go out); ${tryAgainAt(error.retryAt)}`,
+      `dotfiles-opencode.pool: every pool account is held or refused ${model} (the provider's refusal of that model; its other models still go out)${Option.getOrElse(Option.fromUndefinedOr(error.logins), () => "")}; ${tryAgainAt(error.retryAt)}`,
   })
 }
 
@@ -230,12 +232,19 @@ const heldPool = (state: AccountPoolState, sessionID: string, kind: RequestKind,
   const everySignIn = state.credentials.every((credentialID) =>
     Option.exists(Option.fromNullishOr(state.holds[credentialID]), (hold) => hold.kind === "signin"))
   const scoped = Option.filter(model, () => state.credentials.some((credentialID) => !held(state, credentialID, now)))
+  const logins = eachLoginText(state.credentials.map((credentialID) => ({
+    credentialID,
+    own: Option.filter(Option.fromUndefinedOr(state.holds[credentialID]), (hold) => liveHold(hold, now)),
+    model: Option.flatMap(model, (id) => modelHold(state, credentialID, id, now)),
+    spent: [],
+  })), Option.getOrUndefined(model))
   return new AccountsHeld({
     sessionID,
     kind,
     retryAt: Math.min(...state.credentials.map((credentialID) => Option.getOrElse(heldUntil(state, credentialID, now, model), () => now))),
     signIn: [...state.credentials].sort().filter(() => everySignIn),
     ...Option.match(scoped, { onNone: () => ({}), onSome: (model) => ({ model }) }),
+    ...Option.match(Option.liftPredicate(logins, (text) => text !== "" && Option.isSome(scoped)), { onNone: () => ({}), onSome: (logins) => ({ logins }) }),
   })
 }
 

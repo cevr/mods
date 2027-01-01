@@ -13,7 +13,7 @@
 import { Array as Arr, DateTime, Match, Option, Order, Result, Schema } from "effect"
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
 import type { RequestKind } from "./accounts.ts"
-import { futureRetryAt, holdRecheckAt, pendingRecoveryAt, type FutureRetryAt } from "./hold.ts"
+import { eachLoginText, futureRetryAt, holdRecheckAt, pendingRecoveryAt, type FutureRetryAt } from "./hold.ts"
 import { declaredModelWindows } from "./provider/domain.ts"
 import { PROVIDERS } from "./provider/catalog.ts"
 import { accountWindow, MONTH_WINDOW, regionWords, limitsModel, type QuotaReading, type QuotaWindow, Reported, SCOPE_REPORT_SAMPLES, scopeOf, tracked, TRACKED_WINDOWS, windowReading, type WindowReading } from "./quota.ts"
@@ -928,7 +928,20 @@ export function dispatchPace(
   model?: string,
   policy: DispatchPolicy = {},
 ): Pace {
-  return withForce(dispatchPaceOf(accounts, now, plans, cost, model, policy), accounts, now, policy)
+  return withEachLogin(withForce(dispatchPaceOf(accounts, now, plans, cost, model, policy), accounts, now, policy), accounts, now, model)
+}
+
+/** A hold the accounts' own holds make, with each login's own named: the first opening alone hides what holds the others. */
+const withEachLogin = (answer: Pace, accounts: ReadonlyArray<AccountStatus>, now: number, model?: string): Pace => {
+  if (answer.ok || (answer.reasonCode !== "account-held" && answer.reasonCode !== "model-limit")) return answer
+  // Every login needs a sign-in: the renew line says so, and which is never in a letter.
+  if (Option.exists(Option.fromUndefinedOr(answer.signIn), (ids) => ids.length > 0)) return answer
+  return { ...answer, reason: `${answer.reason}${eachLoginText(accounts.map((account) => ({
+    credentialID: account.credentialID,
+    own: liveHold(account, now),
+    model: Option.map(refusedModel(account, now, model), (until) => ({ until })),
+    spent: spentOwn(account, now, model),
+  })), model)}` }
 }
 
 function dispatchPaceOf(
@@ -1021,7 +1034,11 @@ function dispatchPaceOf(
   // A hold of another kind keeps the remedy order, where a read comes first.
   if (!answer.ok) return selectHold(
     { ...answer, reason: reasonWithGaps(answer.reason), retryAt: retry([answer.retryAt, ...ordinaryCatchUp()]), eligible: [] },
-    Match.value(REPORTED_LIMITS.includes(answer.reasonCode)).pipe(Match.when(true, () => waitForLoginOrRepair), Match.orElse(() => alternatives)),
+    Match.value(REPORTED_LIMITS.includes(answer.reasonCode)).pipe(
+      // Another login's hold is a way back only when it ends first: a longer one never puts off the opening of the read accounts.
+      Match.when(true, () => waitForLoginOrRepair.filter((held) => held.reasonCode !== "account-held" || held.retryAt < answer.retryAt)),
+      Match.orElse(() => alternatives),
+    ),
   )
   // An unmeasured pace with no eligible logins holds (`logins-unavailable`); one with open logins whose tracked windows
   // left nothing reported after a fresh usage read admits as unmeasured so UNKNOWN never blocks beyond one bounded read.

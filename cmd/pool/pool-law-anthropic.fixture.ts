@@ -4,7 +4,7 @@ import { Array as Arr, Effect, Option } from "effect"
 import * as Plugins from "../../sim/plugins.ts"
 import * as Provider from "../../sim/provider.ts"
 import * as World from "../../sim/world.ts"
-import { type Account, type Adapter, ANSWER, BODY_TEXT, DAY, HOUR, type Received, type Room, type Setup, UNCLASSIFIED_TYPE, worldBench } from "./pool-law.fixture.ts"
+import { type Account, type Adapter, ANSWER, BODY_TEXT, DAY, HOUR, type Received, refusalHeaders, refusing, type Room, type Setup, UNCLASSIFIED_TYPE, worldBench } from "./pool-law.fixture.ts"
 
 const DIRECTORY = "/scratch/pool-law-anthropic"
 const PROVIDER = "anthropic"
@@ -24,6 +24,7 @@ const bench = (seed: number, setup: Setup) =>
     const tokens = (account: Account) => Arr.getUnsafe(Object.values(accounts), NAMES.indexOf(account))
     const login = (account: Account) => ({ id: `cred_${account}`, label: LABELS[account], ...tokens(account), expires: World.START + 8 * HOUR })
     const rooms = new Map<Account, Room>([["a", setup.a], ...Option.toArray(Option.map(setup.b, (b) => ["b", b] as const))])
+    const usageRefused = new Set<string>()
     const received: Array<Received> = []
     const current = { model: MODEL }
     const world = World.make({
@@ -39,9 +40,9 @@ const bench = (seed: number, setup: Setup) =>
             const account = Arr.findFirst(NAMES, (name) => name === served.loginFor(request))
             const session = Option.match(Arr.last(world.requests()), { onNone: () => "", onSome: (asked) => asked.sessionID })
             for (const known of Option.toArray(account)) received.push({ session, account: known, model: current.model, at: world.now() })
-            const refusal = Option.filter(setup.refusal, (each) => Option.contains(account, each.account) && current.model === MODEL)
+            const refusal = Option.filter(refusing(setup, account, world.now()), () => current.model === MODEL)
             if (Option.isSome(refusal))
-              return Effect.succeed(Response.json({ type: "error", error: { type: refusal.value.type, message: refusal.value.message } }, { status: refusal.value.status }))
+              return Effect.succeed(Response.json({ type: "error", error: { type: refusal.value.type, message: refusal.value.message } }, { status: refusal.value.status, headers: refusalHeaders(refusal.value, world.now()) }))
             return served.handle(request)
           }),
       },
@@ -52,6 +53,7 @@ const bench = (seed: number, setup: Setup) =>
         seed,
         accounts,
         script: () => ({ kind: "ok", text: ANSWER }),
+        usageUnauthorized: (name) => usageRefused.has(name),
         quota: (name) => quotaOf(Option.getOrElse(Option.flatMap(Arr.findFirst(NAMES, (each) => each === name), (account) => Option.fromUndefinedOr(rooms.get(account))), () => setup.a)),
       },
       world.runtime,
@@ -69,6 +71,11 @@ const bench = (seed: number, setup: Setup) =>
           rooms.set("b", room)
           world.signIn(PROVIDER, login("b"))
         }),
+      connect: (room) => Effect.suspend(() => {
+        rooms.set("b", room)
+        return world.connect(PROVIDER, login("b"))
+      }),
+      refuseUsage: Option.some((account) => Effect.sync(() => void usageRefused.add(account))),
       secrets: [...NAMES.flatMap((account) => [tokens(account).access, tokens(account).refresh]), ...Object.values(LABELS)],
       starting: (model) => void (current.model = model),
     })

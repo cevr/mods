@@ -12,6 +12,11 @@
 // (d) held-wake: every account held: the start is held until the earliest opening, sends nothing before it, and is
 //                woken exactly once then
 // (e) added:     an account added while the server runs serves a start with no restart
+// (g) limit:     an account refused for a limit that names its end (a 429) gives way to the other in the same start and
+//                is not tried before that end; with no other account its start is held until then
+// (h) each hold: beside an account whose usage read is refused, that start is held until the limit's end, no later,
+//                and its reason names each login's own hold
+// (i) connected: a start held on the only account goes out on an account connected meanwhile, woken exactly once
 // (f) available: pool_available's line for the model says what the next start gets (runs: served; held: held, the
 //                same time, the start's own reason), and never says runs right after a start was held
 import { Array as Arr, Data, Effect, Option, Schema } from "effect"
@@ -60,6 +65,8 @@ export interface Refusal {
   readonly type: string
   /** The body's message. */
   readonly message: string
+  /** When the limit it names ends (epoch ms): the answer's `retry-after` says so, and the account answers again from then. */
+  readonly until?: number
 }
 
 export interface Setup {
@@ -68,6 +75,13 @@ export interface Setup {
   readonly b: Option.Option<Room>
   readonly refusal: Option.Option<Refusal>
 }
+
+/** The refusal `account` answers a request of the law's model with now: none past the end its limit names. */
+export const refusing = (setup: Setup, account: Option.Option<Account>, now: number): Option.Option<Refusal> =>
+  Option.filter(setup.refusal, (each) => Option.contains(account, each.account) && Option.match(Option.fromUndefinedOr(each.until), { onNone: () => true, onSome: (until) => now < until }))
+/** A refusal's answer headers: the `retry-after` of a limit that names its end. */
+export const refusalHeaders = (refusal: Refusal, now: number): Readonly<Record<string, string>> =>
+  Option.match(Option.fromUndefinedOr(refusal.until), { onNone: () => ({}), onSome: (until) => ({ "retry-after": String(Math.ceil((until - now) / 1000)) }) })
 
 /** One model request a fake account received. */
 export interface Received {
@@ -119,6 +133,10 @@ export interface Bench {
   readonly meter: (account: Account, room: Room) => Effect.Effect<void, unknown>
   /** The owner adds account B while the server runs (no restart): its login and its backend's room. */
   readonly add: (room: Room) => Effect.Effect<void, unknown>
+  /** `add`, as a client signs in: the host tells the plugins of the new login at once. */
+  readonly connect: (room: Room) => Effect.Effect<void, unknown>
+  /** The account's usage read is refused (a 401) from now on, its model requests not; none where the provider's usage is no read of the login's own. */
+  readonly refuseUsage: Option.Option<(account: Account) => Effect.Effect<void, unknown>>
   /** Every log line so far. */
   readonly logs: () => ReadonlyArray<string>
   /** The accounts' keys, tokens and labels: no log line may carry one. */
@@ -175,6 +193,8 @@ export interface WorldBench {
   readonly received: () => ReadonlyArray<Received>
   readonly meter: Bench["meter"]
   readonly add: Bench["add"]
+  readonly connect: Bench["connect"]
+  readonly refuseUsage: Bench["refuseUsage"]
   readonly secrets: ReadonlyArray<string>
   /** Told the model of the start about to be prompted: the fakes name it in what they received. */
   readonly starting: (model: string) => void
@@ -226,6 +246,8 @@ export const worldBench = (made: WorldBench): Effect.Effect<Bench, unknown> =>
         }),
       meter: made.meter,
       add: made.add,
+      connect: made.connect,
+      refuseUsage: made.refuseUsage,
       logs: () => world.logs().map((entry) => line(entry)),
       secrets: made.secrets,
     } satisfies Bench
@@ -234,7 +256,9 @@ export const worldBench = (made: WorldBench): Effect.Effect<Bench, unknown> =>
 // ── The law ──
 
 export const LAWS = ["placed", "skipped", "refused", "refused-kept", "refused-logged", "held-wake", "added", "available", "available-fresh"] as const
-export type LawName = (typeof LAWS)[number]
+/** What a pool owes an owner with a second login while the first is refused: run over every provider in one file (pool-law-second-login.test.ts). */
+export const SECOND_LOGIN_LAWS = ["limit-moves", "limit-alone", "usage-refused", "connected-wakes"] as const
+export type LawName = (typeof LAWS)[number] | (typeof SECOND_LOGIN_LAWS)[number]
 
 type Run = Seeded
 const served = (started: Started) => Got.$match(started.got, { Served: ({ account }) => account, Held: () => "held", Failed: ({ message }) => `failed: ${message}` })
@@ -423,6 +447,85 @@ const availableFresh = (adapter: Adapter) => ({ seed, expect }: Run) =>
     if (!launch.ok) expect([stale, month, said]).toEqual([stale, month, heldLine(said, launch)])
   })
 
+/** A 429 of the law's model on `account` that names its end. */
+const limited = (account: Account, until: number): Option.Option<Refusal> =>
+  Option.some({ account, status: 429, type: "rate_limit_error", message: "limit reached", until })
+
+/** What a start got in a word: its account, held until `at` (within the pool's own slack) or another time, or its error. */
+const gotBy = (at: number) => (started: Started) =>
+  Got.$match(started.got, {
+    Served: ({ account }) => `${account}`,
+    Held: ({ until }) => Option.getOrElse(Option.map(Option.liftPredicate(until, (time) => time >= at && time <= at + WAKE_WITHIN_MS), () => "held"), () => `held until ${timeText(until)}`),
+    Failed: ({ message }) => `failed: ${message}`,
+  })
+
+const limitMoves = (adapter: Adapter) => ({ seed, expect }: Run) =>
+  Effect.gen(function* () {
+    const until = adapter.epoch + 2 * HOUR
+    const first = accountOf(seed)
+    const bench = yield* adapter.bench(seed, split(first, open(adapter.epoch), open(adapter.epoch), limited(first, until)))
+    const starts = yield* Effect.forEach(Arr.range(1, 4), () => bench.start(adapter.model))
+    // The start that met the limit went out on the other login too: no start ends held or in the provider's error.
+    expect(starts.map(gotBy(until))).toEqual(Arr.makeBy(4, () => other(first)))
+    yield* bench.advance(until - 5 * MINUTE - bench.now())
+    expect(yield* bench.launch(adapter.model)).toEqual({ ok: true })
+    expect(gotBy(until)(yield* bench.start(adapter.model))).toBe(other(first))
+    const onFirst = bench.received().filter((each) => each.account === first)
+    // Placement may choose the other login from the first start on; refused once, it is not tried before its time.
+    expect(onFirst.length <= 1).toBe(true)
+  })
+
+const limitAlone = (adapter: Adapter) => ({ seed, expect }: Run) =>
+  Effect.gen(function* () {
+    const until = adapter.epoch + 2 * HOUR
+    const bench = yield* adapter.bench(seed, { a: open(adapter.epoch), b: Option.none(), refusal: limited("a", until) })
+    const starts = yield* Effect.forEach(Arr.range(1, 2), () => bench.start(adapter.model))
+    expect(starts.map(gotBy(until))).toEqual(["held", "held"])
+    expect(bench.received()).toHaveLength(1)
+  })
+
+const usageRefused = (adapter: Adapter) => ({ seed, expect }: Run) =>
+  Effect.gen(function* () {
+    const until = adapter.epoch + 2 * HOUR
+    const bench = yield* adapter.bench(seed, two(open(adapter.epoch), open(adapter.epoch), limited("a", until)))
+    yield* (yield* Effect.fromOption(bench.refuseUsage))("b")
+    const first = yield* bench.start(adapter.model)
+    // A fresh start after it, and its own decision.
+    const fresh = yield* bench.start(adapter.model)
+    const launch = yield* bench.launch(adapter.model)
+    // Held until the first login opens: the other's own hold, however long, never puts that off.
+    expect([first, fresh].map(gotBy(until))).toEqual(["held", "held"])
+    expect(bench.received().map((each) => each.account)).toEqual(["a"])
+    expect(launch.ok).toBe(false)
+    if (launch.ok) return
+    expect(launch.retryAt >= until && launch.retryAt <= until + WAKE_WITHIN_MS).toBe(true)
+    // The reason names both logins, each with its own hold, by no id, label or key.
+    const each = launch.reason.slice(launch.reason.indexOf("; each login: "))
+    expect(each.match(/acct:[0-9a-f]{12}/gu) ?? []).toHaveLength(2)
+    expect(each).toContain(`refused ${adapter.model} until `)
+    expect(each).toMatch(/its key or token is refused until it is renewed|\(unauthorized\)/u)
+    for (const secret of bench.secrets) expect(launch.reason).not.toContain(secret)
+    // At its time the first login serves again.
+    yield* bench.advance(until + WAKE_WITHIN_MS - bench.now())
+    expect(bench.answered(first.session)).toBe(true)
+  })
+
+const connectedWakes = (adapter: Adapter) => ({ seed, expect }: Run) =>
+  Effect.gen(function* () {
+    const until = adapter.epoch + 2 * HOUR
+    const bench = yield* adapter.bench(seed, { a: open(adapter.epoch), b: Option.none(), refusal: limited("a", until) })
+    const started = yield* bench.start(adapter.model)
+    expect(gotBy(until)(started)).toBe("held")
+    const turns = bench.turns(started.session)
+    yield* bench.connect(open(adapter.epoch))
+    yield* bench.advance(2 * MINUTE)
+    // Long before the first login's time: the held start goes out on the new login.
+    expect([bench.turns(started.session) - turns, bench.answered(started.session), bench.received().map((each) => each.account)]).toEqual([1, true, ["a", "b"]])
+    // Not twice: the first login's own time wakes nothing more.
+    yield* bench.advance(3 * HOUR)
+    expect([bench.turns(started.session) - turns, bench.received().length]).toEqual([1, 2])
+  })
+
 const BODIES: Readonly<Record<LawName, (adapter: Adapter) => (run: Run) => Effect.Effect<void, unknown>>> = {
   placed,
   skipped,
@@ -433,6 +536,10 @@ const BODIES: Readonly<Record<LawName, (adapter: Adapter) => (run: Run) => Effec
   added,
   available,
   "available-fresh": availableFresh,
+  "limit-moves": limitMoves,
+  "limit-alone": limitAlone,
+  "usage-refused": usageRefused,
+  "connected-wakes": connectedWakes,
 }
 
 const TITLES: Readonly<Record<LawName, string>> = {
@@ -445,6 +552,10 @@ const TITLES: Readonly<Record<LawName, string>> = {
   added: "(e) an account added while the server runs is used without a restart",
   available: "(f) pool_available's answer for a model is what the next start gets",
   "available-fresh": "(f) asked in the same minute as a start made after its accounts passed their own lines, pool_available says what that start got: held, its time and reason",
+  "limit-moves": "(g) an account refused for a limit gives way to the other in the same start, and is not tried again before the limit's end",
+  "limit-alone": "(g) an account refused for a limit with no other: its starts are held until the limit's end, and nothing more is sent",
+  "usage-refused": "(h) an account refused for a limit beside one whose usage read is refused: the start is held, and its reason names each login's own hold",
+  "connected-wakes": "(i) a start held on the only account goes out on an account connected meanwhile, woken once",
 }
 
 /** Registers `laws` of the one pool law for `adapter`, in the file `file` (as `bun test` names it): a provider's files split the laws so each keeps its CPU budget. */

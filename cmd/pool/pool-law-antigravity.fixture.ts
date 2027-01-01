@@ -203,6 +203,13 @@ const benchOn = (setup: Setup, read: boolean) =>
           rooms.set("b", room)
           yield* Ref.update(seen.logins, (all) => [...all, LABELS.b])
         }),
+      connect: (room) =>
+        Effect.gen(function* () {
+          rooms.set("b", room)
+          yield* Ref.update(seen.logins, (all) => [...all, LABELS.b])
+        }),
+      // agy reads its own usage in its own process: the pool sends no read of a login's that could be refused.
+      refuseUsage: Option.none(),
       logs: () => run.logs,
       secrets: Object.values(LABELS),
     } satisfies Bench

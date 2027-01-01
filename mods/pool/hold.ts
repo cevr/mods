@@ -1,5 +1,6 @@
 import { Array as Arr, Option, Order, Schema } from "effect"
 import { formatNotificationTime } from "@dotfiles/decider/notification-time"
+import { logAccount } from "./log-account.ts"
 import { type QuotaReading, RefusalKind } from "./quota.ts"
 
 /** No recovered refusal is allowed to extend beyond a weekly window; a spent window's hold is bounded by its reset instead (`withinWindow`). */
@@ -70,6 +71,38 @@ export const shownKind = (hold: { readonly kind: string; readonly cause?: string
     onNone: () => hold.kind,
     onSome: (cause) => cause,
   })
+
+/** What holds one login for a request: its own hold, the provider's refusal of the request's model there, and the model's own windows spent there. */
+export interface LoginHolds {
+  readonly credentialID: string
+  readonly own: Option.Option<Pick<Hold, "kind" | "until" | "cause" | "causeOnly">>
+  readonly model: Option.Option<Pick<Hold, "until">>
+  readonly spent: ReadonlyArray<{ readonly name: string; readonly resetAt: number }>
+}
+
+/** A login's own hold in words. A dead sign-in names no time, and not the word a row reads as "every login needs one". */
+const ownHoldWords = (hold: Pick<Hold, "kind" | "until" | "cause" | "causeOnly">): string => {
+  if (hold.kind === "signin") return "its key or token is refused until it is renewed"
+  return `held until ${formatNotificationTime(hold.until)} (${shownKind(hold)})`
+}
+
+/**
+ * Each login's own hold, after a hold's reason or a held turn's end: one text for every provider. Logins are named as
+ * the log and the lift list name them (`logAccount`), never by id or label. Empty for a pool of one login, whose hold
+ * the reason already is.
+ */
+export const eachLoginText = (logins: ReadonlyArray<LoginHolds>, model?: string): string => {
+  if (logins.length < 2) return ""
+  const said = logins.flatMap(({ credentialID, own, model: refused, spent }) => {
+    const words = [
+      ...Option.toArray(Option.map(own, ownHoldWords)),
+      ...Option.toArray(Option.map(refused, ({ until }) => `refused ${model} until ${formatNotificationTime(until)}`)),
+      ...spent.map(({ name, resetAt }) => `${name} spent until ${formatNotificationTime(resetAt)}`),
+    ]
+    return Arr.match(words, { onEmpty: () => [], onNonEmpty: (all) => [`${logAccount(credentialID)} ${all.join(" and ")}`] })
+  })
+  return Arr.match(said, { onEmpty: () => "", onNonEmpty: (all) => `; each login: ${all.join(", ")}` })
+}
 
 /** The reason an active login is held: kind and cause, or the cause alone when no provider refusal recorded the kind. */
 export const activeHeldReason = (hold: Hold): string =>
